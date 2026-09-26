@@ -10,9 +10,18 @@
   // The Turnstile SITE key is public (it ships in the challenge HTML), so it
   // lives here where deploys can't wipe it. TURNSTILE_SECRET stays a secret
   // (wrangler secret put TURNSTILE_SECRET) — secrets survive deploys.
+  // Local development origins (http://localhost:*) are refused unless a dev
+  // run sets ALLOW_LOCAL_ORIGINS = "1" (in .dev.vars, never here).
   "vars": {
     "TURNSTILE_SITE_KEY": "0x4AAAAAAD1aZ1eSh9jjZrGz"
   },
+  // Per-IP request limits (Workers Rate Limiting binding; wrangler 4.36 or
+  // later; no npm package). The code works without them (no limit). The
+  // namespace ids only need to be unique within the Cloudflare account.
+  "ratelimits": [
+    { "name": "SHARE_WRITE_LIMITER", "namespace_id": "4201", "simple": { "limit": 10, "period": 60 } },
+    { "name": "SHARE_READ_LIMITER", "namespace_id": "4202", "simple": { "limit": 120, "period": 60 } }
+  ],
   "r2_buckets": [
     {
       "binding": "SHARES",
