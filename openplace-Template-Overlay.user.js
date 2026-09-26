@@ -31,7 +31,6 @@
     const MAX_WORK_PIXELS = 16_000_000, MAX_WORK_DIM = 8192;
     const SCALE_ALGORITHMS = [["nearest","Nearest-neighbor (crisp)"],["low","Smooth — low quality"],["medium","Smooth — medium quality"],["high","Smooth — high quality"]];
 
-    const LOG = (...a) => console.log("%c[Template]", "color:#3a86ff", ...a);
     const SCRIPT_VERSION = "1.12.1";
     const CHANGELOG = [
         { version: "1.12.1", changes: [["Changed", "Aseprite sprites larger than 8192 px per side or 16 M pixels are refused with the usual \"too large\" message: that is the limit every other import uses. Export such sprites as a PNG."], ["Changed", "An Aseprite file with more than 32 visible layers is imported as one flattened template."], ["Fixed", "Damaged or hostile Aseprite files can no longer freeze or crash the tab (palette, compressed data, cel, tileset and layer sizes are checked)."], ["Fixed", "A multi-layer Aseprite import that stops part-way says how many layers were added; the flattened image is only prepared when you choose it."], ["Fixed", "Backups, saved templates and share codes are checked field by field: bad sizes, positions, opacity or names are repaired or refused."], ["Fixed", "The userscript no longer starts on top of the new openplace frontend when that frontend is served at /beta."], ["Changed", "Update links point to the renamed repository (openplace-template-overlay)."]] },
@@ -66,6 +65,13 @@
 
     const pageWin = (typeof unsafeWindow !== "undefined" && unsafeWindow) || window;
 
+    // Console output (audit L-47): failures always; progress notes only when
+    // localStorage.rtplDebug is "1".
+    let DEBUG = false;
+    try { DEBUG = pageWin.localStorage?.getItem("rtplDebug") === "1"; } catch (_) { /* storage blocked */ }
+    const LOG = (...a) => { if (DEBUG) console.log("%c[Template]", "color:#3a86ff", ...a); };
+    const WARN = (...a) => console.warn("[Template]", ...a);
+
     // Embedded mode: the new openplace frontend bundles this tool and provides
     // its own launcher button and theme. The host page sets this flag BEFORE
     // loading the script; standalone (userscript) behavior is unchanged.
@@ -96,11 +102,15 @@
         return tileYFloat * TILE_SIZE;
     };
 
+    // In-tile pixel numbers: 0-based in the app, like its own pixel panel;
+    // 1-based in the userscript, as before (audit B-75).
+    const PX_BASE = EMBEDDED ? 0 : 1;
+    const PX_MAX = TILE_SIZE - 1 + PX_BASE;
     const gpToTilePixel = (gpx, gpy) => {
         const tx = Math.floor(gpx / TILE_SIZE);
         const ty = Math.floor(gpy / TILE_SIZE);
-        const px = Math.floor(gpx - tx * TILE_SIZE) + 1;
-        const py = Math.floor(gpy - ty * TILE_SIZE) + 1;
+        const px = Math.floor(gpx - tx * TILE_SIZE) + PX_BASE;
+        const py = Math.floor(gpy - ty * TILE_SIZE) + PX_BASE;
         return { tx, ty, px, py };
     };
 
@@ -150,11 +160,14 @@
 
     const getBackendBase = () => {
         try {
+            const api = pageWin.__openplaceApiBase;
+            if (typeof api === "string" && /^https?:\/\//i.test(api)) return api.replace(/\/$/, "");
             const u = pageWin.__NUXT__?.config?.public?.backendUrl;
             if (typeof u === "string" && u.length) return u.replace(/\/$/, "");
         } catch (e) {  }
         return location.origin;
     };
+    const SEASON = typeof pageWin.__openplaceSeason === "string" && /^s\d{1,4}$/.test(pageWin.__openplaceSeason) ? pageWin.__openplaceSeason : "s0";
 
     const me = { droplets: null, charges: null, max: null, cooldownMs: null, syncAt: 0, liveCharges: null, liveMax: null };
     let accountRefreshTimer = null;
@@ -162,7 +175,13 @@
 
     /** Apply a /me profile (fetched here, or handed over by the host app). */
     function applyMe(u) {
-        if (!u) return;
+        if (!u) {
+            userExtraColorsBitmap = 0;
+            favoriteLocations = [];
+            me.droplets = me.charges = me.max = me.cooldownMs = null;
+            updateAccountBar();
+            return;
+        }
         const bm = Number(u.extraColorsBitmap);
         if (Number.isFinite(bm)) userExtraColorsBitmap = bm | 0;
         if (typeof u.droplets === "number") me.droplets = u.droplets;
@@ -325,7 +344,7 @@
             let isPaint = false;
             try {
                 const url = typeof input === "string" ? input : (input && input.url) || "";
-                const m = url.match(/\/s0\/pixel\/(\d+)\/(\d+)(?:[/?#]|$)/);
+                const m = url.match(/\/s\d+\/pixel\/(\d+)\/(\d+)(?:[/?#]|$)/);
                 if (m && init && /post/i.test(init.method || "")) {
                     isPaint = true;
                     if (typeof init.body === "string") {
@@ -339,8 +358,8 @@
                                 LOG("easy paint: nothing to paint here, request skipped");
                                 scheduleAnalysisRefresh();
                                 const R = pageWin.Response || Response;
-                                return Promise.resolve(new R(JSON.stringify({ painted: 0 }), {
-                                    status: 200, headers: { "Content-Type": "application/json" }
+                                return Promise.resolve(new R(JSON.stringify({ painted: 0, skippedByTemplateOverlay: true }), {
+                                    status: 200, headers: { "Content-Type": "application/json", "X-Template-Overlay": "easy-paint-skipped" }
                                 }));
                             }
                             LOG(`easy paint: painting ${filtered.colors.length} matching pixel(s)`);
@@ -401,7 +420,7 @@
             else localStorage.setItem(key, value);
             return true;
         } catch (e) {
-            LOG("save failed (storage may be full)", e);
+            WARN("save failed (storage may be full)", e);
             if (Date.now() - lastStorageWarning > 30_000) {
                 lastStorageWarning = Date.now();
                 try { showToast("Could not save your templates: the browser storage is full. Export a backup and remove or shrink some templates.", "error", 8000); } catch (_) {}
@@ -414,7 +433,7 @@
         try {
             const v = await rawGet(STORE_KEY);
             return v ? JSON.parse(v) : def;
-        } catch (e) { LOG("load failed", e); return def; }
+        } catch (e) { WARN("load failed", e); return def; }
     }
     let saveTimer = null;
     function storeSet() {
@@ -919,7 +938,7 @@
             try {
                 if (templateCanBackgroundWork(template)) await computeColorUsage(template);
             } catch (e) {
-                LOG("color count failed", e);
+                WARN("color count failed", e);
             } finally {
                 colorUsageRunning = false;
                 if (queuedColorUsage.size) queueColorUsage(queuedColorUsage.values().next().value);
@@ -1089,7 +1108,7 @@
                     t._renderAgain = false;
                     await updateTemplateTiles(t, t._renderVersion);
                 }
-            } catch (e) { LOG("template render failed", e); }
+            } catch (e) { WARN("template render failed", e); }
             finally { t._renderQueued = false; if (t._renderAgain) queueTemplateRender(t); }
         });
     }
@@ -1207,7 +1226,7 @@
             try {
                 const preview = await createSharePreview(template);
                 for (const target of template._previewTargets || []) if (target.isConnected) target.src = preview;
-            } catch (e) { LOG("overlay preview failed", e); }
+            } catch (e) { WARN("overlay preview failed", e); }
             finally {
                 template._previewQueued = false;
                 template._previewTargets?.clear();
@@ -2022,7 +2041,7 @@
             const t = await addTemplateFromDataUrl(prepared.dataUrl, file.name.replace(/\.[^.]+$/, ""), lngLat, prepared.img);
             if (t) showToast(prepared.scaled ? `Added “${file.name}” at ${prepared.img.naturalWidth}×${prepared.img.naturalHeight}.` : `Added “${file.name}”.`, "success");
             return t;
-        } catch (e) { LOG("image import failed", e); const m = importError(file, e); showToast(m, "error", 7000); return null; }
+        } catch (e) { WARN("image import failed", e); const m = importError(file, e); showToast(m, "error", 7000); return null; }
     }
 
     /** Aseprite import: ask first, then prepare only the chosen variant (audit OV-7). */
@@ -2051,7 +2070,7 @@
                     // Every layer canvas is sprite-sized: pin the rest to the first one's spot.
                     t = await addTemplateFromDataUrl(p.dataUrl, `${base} – ${layer.name}`, lngLat, p.img, position);
                 } catch (e) {
-                    LOG("layer import failed", e);
+                    WARN("layer import failed", e);
                     showToast(`${added ? partial() + " " : ""}Layer “${layer.name}” failed: ${e?.message || "unknown browser error"}`, "error", 8000);
                     return first;
                 }
@@ -2187,13 +2206,13 @@
         const m = String(str || "").match(/\d+/g);
         if (!m) return null;
         const n = m.map(Number);
-        let tx, ty, px = 1, py = 1;
+        let tx, ty, px = PX_BASE, py = PX_BASE;
         if (n.length >= 4) [tx, ty, px, py] = n;
         else if (n.length === 2) [tx, ty] = n;
         else return null;
         tx = clamp(tx, 0, TILE_COUNT - 1); ty = clamp(ty, 0, TILE_COUNT - 1);
-        px = clamp(px, 1, TILE_SIZE); py = clamp(py, 1, TILE_SIZE);
-        return { gx: tx * TILE_SIZE + px - 1, gy: ty * TILE_SIZE + py - 1 };
+        px = clamp(px, PX_BASE, PX_MAX); py = clamp(py, PX_BASE, PX_MAX);
+        return { gx: tx * TILE_SIZE + px - PX_BASE, gy: ty * TILE_SIZE + py - PX_BASE };
     }
 
     const paintPanelOpen = () =>
@@ -3063,7 +3082,7 @@
                         const prepared = await prepareImageFile(img);
                         await editorSetSource(prepared.dataUrl, img.name.replace(/\.[^.]+$/, ""), null, prepared.img);
                         showToast(prepared.scaled ? `Loaded “${img.name}” at ${prepared.img.naturalWidth}×${prepared.img.naturalHeight}.` : `Loaded “${img.name}”.`, "success");
-                    } catch (err) { LOG("editor drop failed", err); showToast(importError(img, err), "error", 7000); }
+                    } catch (err) { WARN("editor drop failed", err); showToast(importError(img, err), "error", 7000); }
                     return;
                 }
                 if (!map) { setStatus("Map not ready yet — try again in a moment.", "error", 5000); return; }
@@ -3094,7 +3113,7 @@
                 if (!/^image\//.test(blob.type || "") && !isAsepriteFile({ name })) throw new Error("The link does not point to an image.");
                 await importAll([new File([blob], name, { type: blob.type })]);
             } catch (err) {
-                LOG("image link drop failed", err);
+                WARN("image link drop failed", err);
                 showToast("Couldn't download that image link (the site may block cross-origin requests). Save the image and drop the file instead.", "error", 7000);
             }
         });
@@ -3247,14 +3266,14 @@
                     <div class="rtpl-row3">
                         <label class="rtpl-num">C1 tile X<input type="number" class="rtpl-c1tx" min="0" max="2047"></label>
                         <label class="rtpl-num">C1 tile Y<input type="number" class="rtpl-c1ty" min="0" max="2047"></label>
-                        <label class="rtpl-num">C1 px X<input type="number" class="rtpl-c1px" min="1" max="1000"></label>
-                        <label class="rtpl-num">C1 px Y<input type="number" class="rtpl-c1py" min="1" max="1000"></label>
+                        <label class="rtpl-num">C1 px X<input type="number" class="rtpl-c1px" min="${PX_BASE}" max="${PX_MAX}"></label>
+                        <label class="rtpl-num">C1 px Y<input type="number" class="rtpl-c1py" min="${PX_BASE}" max="${PX_MAX}"></label>
                     </div>
                     <div class="rtpl-row3">
                         <label class="rtpl-num">C2 tile X<input type="number" class="rtpl-c2tx" min="0" max="2047"></label>
                         <label class="rtpl-num">C2 tile Y<input type="number" class="rtpl-c2ty" min="0" max="2047"></label>
-                        <label class="rtpl-num">C2 px X<input type="number" class="rtpl-c2px" min="1" max="1000"></label>
-                        <label class="rtpl-num">C2 px Y<input type="number" class="rtpl-c2py" min="1" max="1000"></label>
+                        <label class="rtpl-num">C2 px X<input type="number" class="rtpl-c2px" min="${PX_BASE}" max="${PX_MAX}"></label>
+                        <label class="rtpl-num">C2 px Y<input type="number" class="rtpl-c2py" min="${PX_BASE}" max="${PX_MAX}"></label>
                     </div>
                     <button class="rtpl-add rtpl-dl-go">Download PNG</button>
                 </div>
@@ -3506,7 +3525,7 @@
             const pending = templates.filter((t) => templateCanBackgroundWork(t) && !t._analysis);
             for (let index = 0; index < pending.length; index++) {
                 setStatus(`Comparing template ${index + 1} of ${pending.length}…`, "progress", 0);
-                try { await analyzeTemplate(pending[index]); } catch (e) { LOG("analysis failed", e); }
+                try { await analyzeTemplate(pending[index]); } catch (e) { WARN("analysis failed", e); }
             }
             if (pending.length) setStatus(`Compared ${pending.length} template${pending.length === 1 ? "" : "s"}.`, "success", 2500);
         }
@@ -3529,7 +3548,7 @@
         const v = (cls) => parseInt(panel.querySelector(`.rtpl-c${n}${cls}`).value);
         const tx = v("tx"), ty = v("ty"), px = v("px"), py = v("py");
         if ([tx, ty, px, py].some((x) => Number.isNaN(x))) return null;
-        return [clamp(tx, 0, TILE_COUNT - 1) * TILE_SIZE + clamp(px, 1, TILE_SIZE) - 1, clamp(ty, 0, TILE_COUNT - 1) * TILE_SIZE + clamp(py, 1, TILE_SIZE) - 1];
+        return [clamp(tx, 0, TILE_COUNT - 1) * TILE_SIZE + clamp(px, PX_BASE, PX_MAX) - PX_BASE, clamp(ty, 0, TILE_COUNT - 1) * TILE_SIZE + clamp(py, PX_BASE, PX_MAX) - PX_BASE];
     }
 
     function downloadSelection(c1, c2) {
@@ -3570,7 +3589,7 @@
             const isPixel = cls.endsWith("px") || cls.endsWith("py");
             input.addEventListener("input", () => {
                 const value = Number(input.value);
-                if (Number.isFinite(value)) input.value = clamp(Math.trunc(value), isPixel ? 1 : 0, isPixel ? TILE_SIZE : TILE_COUNT - 1);
+                if (Number.isFinite(value)) input.value = clamp(Math.trunc(value), isPixel ? PX_BASE : 0, isPixel ? PX_MAX : TILE_COUNT - 1);
                 refreshDlOutline();
             });
         }
@@ -3778,7 +3797,7 @@
             a.click();
             dlStatus(`Saved ${w}×${h}px.`);
         } catch (e) {
-            LOG("download failed", e);
+            WARN("download failed", e);
             dlStatus("Download failed. Tiles may be cross-origin without CORS.", "error", 7000);
         }
     }
@@ -3988,8 +4007,8 @@
                         <label class="rtpl-num">Y tile<input type="number" class="rtpl-ty"></label>
                     </div>
                     <div class="rtpl-row3">
-                        <label class="rtpl-num">X px<input type="number" class="rtpl-px" min="1" max="1000"></label>
-                        <label class="rtpl-num">Y px<input type="number" class="rtpl-py" min="1" max="1000"></label>
+                        <label class="rtpl-num">X px<input type="number" class="rtpl-px" min="${PX_BASE}" max="${PX_MAX}"></label>
+                        <label class="rtpl-num">Y px<input type="number" class="rtpl-py" min="${PX_BASE}" max="${PX_MAX}"></label>
                     </div>
                     <div class="rtpl-row3">
                         <button class="rtpl-toggle rtpl-usepixel" title="Place this template's top-left at the last pixel you clicked on the map">Use selected pixel</button>
@@ -4096,10 +4115,10 @@
                 const applyPos = async () => {
                     const ntx = clamp(parseInt(card.querySelector(".rtpl-tx").value) || 0, 0, TILE_COUNT - 1);
                     const nty = clamp(parseInt(card.querySelector(".rtpl-ty").value) || 0, 0, TILE_COUNT - 1);
-                    const npx = clamp(parseInt(card.querySelector(".rtpl-px").value) || 1, 1, TILE_SIZE);
-                    const npy = clamp(parseInt(card.querySelector(".rtpl-py").value) || 1, 1, TILE_SIZE);
-                    t.gx = wrapHorizontal(ntx * TILE_SIZE + npx - 1);
-                    t.gy = clamp(nty * TILE_SIZE + npy - 1, 0, WORLD_PIXELS - t.h);
+                    const pixelIn = (sel) => { const v = parseInt(card.querySelector(sel).value); return clamp(Number.isFinite(v) ? v : PX_BASE, PX_BASE, PX_MAX); };
+                    const npx = pixelIn(".rtpl-px"), npy = pixelIn(".rtpl-py");
+                    t.gx = wrapHorizontal(ntx * TILE_SIZE + npx - PX_BASE);
+                    t.gy = clamp(nty * TILE_SIZE + npy - PX_BASE, 0, WORLD_PIXELS - t.h);
                     markGeometryChanged(t);
                     await updateTemplateTiles(t); updateOverlay(); storeSet();
                 };
@@ -4135,7 +4154,7 @@
         try {
             await analyzeTemplate(t);
         } catch (e) {
-            LOG("analysis failed", e);
+            WARN("analysis failed", e);
             if (totalsEl) totalsEl.textContent = "Analysis failed (see console).";
             return;
         }
@@ -4844,7 +4863,7 @@
             const action = pasted ? "Pasted" : "Loaded";
             showToast(prepared.scaled ? `${action} “${name}” at ${prepared.img.naturalWidth}×${prepared.img.naturalHeight}.` : `${action} “${name}”.`, "success");
         } catch (err) {
-            LOG(pasted ? "editor paste failed" : "editor import failed", err);
+            WARN(pasted ? "editor paste failed" : "editor import failed", err);
             showToast(importError(file, err), "error", 7000);
         }
     }
@@ -5108,7 +5127,7 @@
             await editorSetSource(dataUrl, name, templateId, image);
             showToast("Image transformed.", "success");
         } catch (e) {
-            LOG("editor transform failed", e);
+            WARN("editor transform failed", e);
             showEditorLoading(false);
             showToast("Could not transform this image.", "error", 7000);
         }
@@ -5480,7 +5499,7 @@
             if (!map || token !== deferredLayerRenderToken) return;
             const t = deferred[index++];
             showToast(`Loading large template ${index} of ${deferred.length}…`, "progress", 0);
-            try { await updateTemplateTiles(t); } catch (e) { LOG("large template render failed", e); }
+            try { await updateTemplateTiles(t); } catch (e) { WARN("large template render failed", e); }
             if (index < deferred.length) deferLayerRender(renderNext);
             else showToast("Large templates loaded.", "success", 3000);
         };
@@ -5494,7 +5513,7 @@
         clearTimeout(reAddAllLayersTimer);
         reAddAllLayersTimer = setTimeout(() => {
             reAddAllLayersTimer = 0;
-            if (map) reAddAllLayers().then(updateOverlay).catch((e) => LOG("re-adding layers failed", e));
+            if (map) reAddAllLayers().then(updateOverlay).catch((e) => WARN("re-adding layers failed", e));
         }, 0);
     }
 
@@ -5520,7 +5539,7 @@
             // setStyle(null) is how map.remove() tears the map down: nothing to lift or re-add.
             if (args[0] == null) return original.apply(this, args);
             if (map === m && styleAcceptsLayers(m)) {
-                for (const t of templates) { try { removeFilledTiles(t); removeDotLayer(t); } catch (e) { LOG("detaching layers failed", e); } }
+                for (const t of templates) { try { removeFilledTiles(t); removeDotLayer(t); } catch (e) { WARN("detaching layers failed", e); } }
             }
             try { return original.apply(this, args); }
             finally { if (map === m) scheduleReAddAllLayers(); }
@@ -5657,7 +5676,7 @@
     const start = () => {
         if (standDownOnSpa()) return;
         setupPaintFilter(); // no-op when the document-start hook is in place
-        init().catch((e) => LOG("init error", e));
+        init().catch((e) => WARN("init error", e));
     };
     if (document.readyState === "loading") {
         // Userscript at document-start: wrap fetch before the page keeps a
