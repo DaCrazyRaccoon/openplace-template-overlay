@@ -3,11 +3,11 @@
 // @namespace    https://github.com/DaCrazyRaccoon/
 // @description  Drag-and-drop image template overlays for openplace, with responsive large-image editing, palette dithering, and grid-aligned resizing.
 // @license      MPL-2.0
-// @version      1.12.0
-// @updateURL    https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-tool/main/openplace-Template-Overlay.user.js
-// @downloadURL  https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-tool/main/openplace-Template-Overlay.user.js
-// @homepageURL  https://github.com/DaCrazyRaccoon/openplace-template-tool
-// @supportURL   https://github.com/DaCrazyRaccoon/openplace-template-tool/issues
+// @version      1.12.1
+// @updateURL    https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-overlay/main/openplace-Template-Overlay.user.js
+// @downloadURL  https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-overlay/main/openplace-Template-Overlay.user.js
+// @homepageURL  https://github.com/DaCrazyRaccoon/openplace-template-overlay
+// @supportURL   https://github.com/DaCrazyRaccoon/openplace-template-overlay/issues
 // @match        https://openplace.live/beta*
 // @run-at       document-start
 // @grant        GM.setValue
@@ -20,10 +20,9 @@
 (() => {
     "use strict";
 
+    // 2^11 tiles per axis (tile zoom 11) of 1000 × 1000 pixels.
     const TILE_COUNT = 2048;
     const TILE_SIZE = 1000;
-    const ZOOM_LEVEL = 11;
-    const N = Math.pow(2, ZOOM_LEVEL);
     const WORLD_PIXELS = TILE_COUNT * TILE_SIZE;
 
     const MAX_DL_DIM = 4000;
@@ -33,8 +32,9 @@
     const SCALE_ALGORITHMS = [["nearest","Nearest-neighbor (crisp)"],["low","Smooth — low quality"],["medium","Smooth — medium quality"],["high","Smooth — high quality"]];
 
     const LOG = (...a) => console.log("%c[Template]", "color:#3a86ff", ...a);
-    const SCRIPT_VERSION = "1.12.0";
+    const SCRIPT_VERSION = "1.12.1";
     const CHANGELOG = [
+        { version: "1.12.1", changes: [["Changed", "Aseprite sprites larger than 8192 px per side or 16 M pixels are refused with the usual \"too large\" message: that is the limit every other import uses. Export such sprites as a PNG."], ["Changed", "An Aseprite file with more than 32 visible layers is imported as one flattened template."], ["Fixed", "Damaged or hostile Aseprite files can no longer freeze or crash the tab (palette, compressed data, cel, tileset and layer sizes are checked)."], ["Fixed", "A multi-layer Aseprite import that stops part-way says how many layers were added; the flattened image is only prepared when you choose it."], ["Fixed", "Backups, saved templates and share codes are checked field by field: bad sizes, positions, opacity or names are repaired or refused."], ["Fixed", "The userscript no longer starts on top of the new openplace frontend when that frontend is served at /beta."], ["Changed", "Update links point to the renamed repository (openplace-template-overlay)."]] },
         { version: "1.12.0", changes: [["Added", "Aseprite files (.ase / .aseprite) import like any image: Add image, drag and drop, and the editor. The first frame is used, composited like Aseprite (visible layers, opacity, blend modes, tilemaps)."], ["Added", "A multi-layer Aseprite file asks whether to add each layer as its own aligned template or one flattened template."], ["Fixed", "A theme or satellite switch on the page no longer sends the map into an endless style rebuild (page frozen, \"getStyle() is undefined\" and \"Style is not done loading\" errors) while templates are on the map: the overlay lifts its layers off the map for the page's style swap and puts them back afterwards."]] },
         { version: "1.11.3", changes: [["Added", "Settings: the missing-pixel limit for the color list's 📍 button is adjustable (1–1000, default 100)."], ["Changed", "📍 cycles through the color's missing pixels from the top-left in reading order; Shift+click steps back, Ctrl+click (or Alt/Cmd+click on macOS) restarts at the first."]] },
         { version: "1.11.2", changes: [["Fixed", "Clicking a favourite pin selects its pixel for the overlay too: Copy coordinates, Use selected pixel and image drops use the pin instead of the previous map click (or none)."]] },
@@ -70,24 +70,29 @@
     // its own launcher button and theme. The host page sets this flag BEFORE
     // loading the script; standalone (userscript) behavior is unchanged.
     const EMBEDDED = pageWin.__openplaceEmbeddedTemplates === true;
+    // Unit tests set this flag before they load the file: the pure helpers
+    // are exposed at the end and nothing is installed (no UI, no hooks).
+    const TEST_MODE = pageWin.__OPENPLACE_TEMPLATE_TEST__ === true;
     // One copy only: with both the userscript and the app's embedded copy
     // loaded, the second would fight the first for the paint hook and the
     // layers (audit BUG-54).
-    if (pageWin.__rtplRunning) {
-        console.warn("[Template] another copy of the overlay is already running; this copy exits.");
-        return;
+    if (!TEST_MODE) {
+        if (pageWin.__rtplRunning) {
+            console.warn("[Template] another copy of the overlay is already running; this copy exits.");
+            return;
+        }
+        pageWin.__rtplRunning = true;
     }
-    pageWin.__rtplRunning = true;
 
-    const gpxToLng = (gpx) => (gpx / TILE_SIZE) / N * 360 - 180;
+    const gpxToLng = (gpx) => (gpx / TILE_SIZE) / TILE_COUNT * 360 - 180;
     const gpyToLat = (gpy) => {
         const tileYFloat = (gpy / TILE_SIZE);
-        return Math.atan(Math.sinh(Math.PI * (1 - 2 * tileYFloat / N))) * 180 / Math.PI;
+        return Math.atan(Math.sinh(Math.PI * (1 - 2 * tileYFloat / TILE_COUNT))) * 180 / Math.PI;
     };
-    const lngToGpx = (lng) => ((lng + 180) / 360 * N) * TILE_SIZE;
+    const lngToGpx = (lng) => ((lng + 180) / 360 * TILE_COUNT) * TILE_SIZE;
     const latToGpy = (lat) => {
         const latRad = lat * Math.PI / 180;
-        const tileYFloat = (1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * N;
+        const tileYFloat = (1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2 * TILE_COUNT;
         return tileYFloat * TILE_SIZE;
     };
 
@@ -127,7 +132,6 @@
     const PALETTE_BY_INDEX = Object.fromEntries(PALETTE.map((c) => [c.index, c]));
 
     let userExtraColorsBitmap = 0;
-    let userFetched = false;
 
     const isColorUnlocked = (index) => {
         if (index < PAID_PALETTE_INDEX) return true;
@@ -159,20 +163,17 @@
     /** Apply a /me profile (fetched here, or handed over by the host app). */
     function applyMe(u) {
         if (!u) return;
-        {
-            const bm = Number(u?.extraColorsBitmap);
-            if (Number.isFinite(bm)) userExtraColorsBitmap = bm | 0;
-            if (typeof u?.droplets === "number") me.droplets = u.droplets;
-            if (Array.isArray(u?.favoriteLocations)) favoriteLocations = u.favoriteLocations;
-            if (u?.charges && typeof u.charges.count === "number") {
-                me.charges = u.charges.count;
-                me.max = u.charges.max;
-                me.cooldownMs = u.charges.cooldownMs;
-                me.syncAt = Date.now();
-            }
-            userFetched = true;
-            updateAccountBar();
+        const bm = Number(u.extraColorsBitmap);
+        if (Number.isFinite(bm)) userExtraColorsBitmap = bm | 0;
+        if (typeof u.droplets === "number") me.droplets = u.droplets;
+        if (Array.isArray(u.favoriteLocations)) favoriteLocations = u.favoriteLocations;
+        if (u.charges && typeof u.charges.count === "number") {
+            me.charges = u.charges.count;
+            me.max = u.charges.max;
+            me.cooldownMs = u.charges.cooldownMs;
+            me.syncAt = Date.now();
         }
+        updateAccountBar();
     }
 
     async function fetchUserColors() {
@@ -312,11 +313,15 @@
         analysisRefreshTimer = setTimeout(() => { try { autoAnalyzeTick(); } catch (e) {} }, 1500);
     }
 
+    let paintFilter = null;
     function setupPaintFilter() {
         if (pageWin.__rtplPaintHook) return;
         const orig = pageWin.fetch;
         if (typeof orig !== "function") return;
-        pageWin.fetch = function (input, init) {
+        const hook = function (input, init) {
+            // A standalone copy that stood down (see standDownOnSpa) keeps a
+            // plain pass-through if the page already holds this function.
+            if (!paintFilter) return orig.apply(this, [input, init]);
             let isPaint = false;
             try {
                 const url = typeof input === "string" ? input : (input && input.url) || "";
@@ -349,8 +354,32 @@
             if (isPaint) { try { res.then(() => scheduleAnalysisRefresh(), () => {}); } catch (e) {  } }
             return res;
         };
+        pageWin.fetch = hook;
+        paintFilter = { orig, hook };
         pageWin.__rtplPaintHook = true;
         LOG("paint filter installed");
+    }
+
+    function removePaintFilter() {
+        if (!paintFilter) return;
+        if (pageWin.fetch === paintFilter.hook) pageWin.fetch = paintFilter.orig;
+        paintFilter = null;
+        pageWin.__rtplPaintHook = false;
+    }
+
+    // The new openplace frontend (a single-page app) marks its index.html
+    // with <meta name="openplace-frontend" content="spa"> and bundles its own
+    // embedded copy of this tool. When it is served at a URL this userscript
+    // matches (/beta*), the standalone copy stands down before it builds any
+    // UI, so the app's embedded copy can run (audit B-79).
+    const hostIsSpa = () => pageWin.__openplaceEmbeddedTemplates === true
+        || !!document.querySelector('meta[name="openplace-frontend"][content="spa"]');
+    function standDownOnSpa() {
+        if (EMBEDDED || !hostIsSpa()) return false;
+        removePaintFilter();
+        pageWin.__rtplRunning = false;
+        console.info("[Template] the openplace app bundles its own template overlay; the userscript copy stays inactive on this page.");
+        return true;
     }
 
     const STORE_KEY = "rtpl_templates_v1";
@@ -397,47 +426,74 @@
     function saveSettings() {
         rawSet(SETTINGS_KEY, JSON.stringify(settingsSnapshot()));
     }
+
+    const COLOR_SORTS = ["count", "countAsc", "missing", "missingAsc", "id", "name"];
+    const isScaleAlgorithm = (v) => SCALE_ALGORITHMS.some(([k]) => k === v);
+    const finitePoint = (p) => (Number.isFinite(p?.left) && Number.isFinite(p?.top) ? { left: p.left, top: p.top } : undefined);
+    /** The known settings only, each with its own check (audit X-16): used on load and on backup import. */
+    function sanitizeSettings(s) {
+        const out = {};
+        if (!s || typeof s !== "object") return out;
+        for (const key of ["errorMode", "gShrink", "gEasyPaint", "gHideCompleted", "dlOutline", "gSelectedColorMode", "archiveExpanded", "panelOpen", "performanceMode", "walkthroughSeen"]) {
+            if (typeof s[key] === "boolean") out[key] = s[key];
+        }
+        if (out.gEasyPaint === undefined && typeof s.gSkipCorrect === "boolean") out.gEasyPaint = s.gSkipCorrect;
+        if (OUTLINE_MODES.includes(s.gOutlineMode)) out.gOutlineMode = s.gOutlineMode;
+        if (Number.isFinite(s.gPanStep) && s.gPanStep > 0) out.gPanStep = clamp(s.gPanStep, 1, 5000);
+        if (Number.isFinite(s.gTeleportCap)) out.gTeleportCap = clamp(Math.trunc(s.gTeleportCap), 1, 1000);
+        if (COLOR_SORTS.includes(s.gColorSort)) out.gColorSort = s.gColorSort;
+        if (isScaleAlgorithm(s.gMapScaleAlgorithm)) out.gMapScaleAlgorithm = s.gMapScaleAlgorithm;
+        if (isScaleAlgorithm(s.gEditorScaleAlgorithm)) out.gEditorScaleAlgorithm = s.gEditorScaleAlgorithm;
+        if (isPaletteIndex(s.selectedPaintColor)) out.selectedPaintColor = s.selectedPaintColor;
+        const panelAt = finitePoint(s.panelPosition), fabAt = finitePoint(s.fabPosition);
+        if (panelAt) out.panelPosition = panelAt;
+        if (fabAt) out.fabPosition = fabAt;
+        if (typeof s.lastSeenVersion === "string" && s.lastSeenVersion.length <= 40) out.lastSeenVersion = s.lastSeenVersion;
+        if (s.uiTheme === "light" || s.uiTheme === "dark") out.uiTheme = s.uiTheme;
+        return out;
+    }
     async function loadSettings() {
+        let s;
         try {
             const v = await rawGet(SETTINGS_KEY);
             if (!v) return;
-            const s = JSON.parse(v);
-            if (typeof s.errorMode === "boolean") errorMode = s.errorMode;
-            if (OUTLINE_MODES.includes(s.gOutlineMode)) gOutlineMode = s.gOutlineMode;
-            if (typeof s.gShrink === "boolean") gShrink = s.gShrink;
-
-            if (typeof s.gEasyPaint === "boolean") gEasyPaint = s.gEasyPaint;
-            else if (typeof s.gSkipCorrect === "boolean") gEasyPaint = s.gSkipCorrect;
-            if (typeof s.gHideCompleted === "boolean") gHideCompleted = s.gHideCompleted;
-            if (typeof s.dlOutline === "boolean") dlOutline = s.dlOutline;
-            if (typeof s.gPanStep === "number" && s.gPanStep > 0) gPanStep = s.gPanStep;
-            if (Number.isFinite(s.gTeleportCap)) gTeleportCap = clamp(Math.trunc(s.gTeleportCap), 1, 1000);
-            if (["count", "countAsc", "missing", "missingAsc", "id", "name"].includes(s.gColorSort)) gColorSort = s.gColorSort;
-            if (SCALE_ALGORITHMS.some(([v]) => v === s.gMapScaleAlgorithm)) gMapScaleAlgorithm = s.gMapScaleAlgorithm;
-            if (SCALE_ALGORITHMS.some(([v]) => v === s.gEditorScaleAlgorithm)) gEditorScaleAlgorithm = s.gEditorScaleAlgorithm;
-            if (typeof s.gSelectedColorMode === "boolean") gSelectedColorMode = s.gSelectedColorMode;
-            if (PALETTE_BY_INDEX[s.selectedPaintColor]) selectedPaintColor = s.selectedPaintColor;
-            if (typeof s.archiveExpanded === "boolean") archiveExpanded = s.archiveExpanded;
-            if (Number.isFinite(s.panelPosition?.left) && Number.isFinite(s.panelPosition?.top)) panelPosition = { left: s.panelPosition.left, top: s.panelPosition.top };
-            if (Number.isFinite(s.fabPosition?.left) && Number.isFinite(s.fabPosition?.top)) fabPosition = { left: s.fabPosition.left, top: s.fabPosition.top };
-            if (typeof s.panelOpen === "boolean") panelOpen = s.panelOpen;
-            if (typeof s.performanceMode === "boolean") performanceMode = s.performanceMode;
-            if (typeof s.walkthroughSeen === "boolean") walkthroughSeen = s.walkthroughSeen;
-            if (typeof s.lastSeenVersion === "string") lastSeenVersion = s.lastSeenVersion;
-            if (s.uiTheme === "light" || s.uiTheme === "dark") uiTheme = s.uiTheme;
-        } catch (e) {  }
+            s = sanitizeSettings(JSON.parse(v));
+        } catch (e) { return; }
+        if (s.errorMode !== undefined) errorMode = s.errorMode;
+        if (s.gOutlineMode !== undefined) gOutlineMode = s.gOutlineMode;
+        if (s.gShrink !== undefined) gShrink = s.gShrink;
+        if (s.gEasyPaint !== undefined) gEasyPaint = s.gEasyPaint;
+        if (s.gHideCompleted !== undefined) gHideCompleted = s.gHideCompleted;
+        if (s.dlOutline !== undefined) dlOutline = s.dlOutline;
+        if (s.gPanStep !== undefined) gPanStep = s.gPanStep;
+        if (s.gTeleportCap !== undefined) gTeleportCap = s.gTeleportCap;
+        if (s.gColorSort !== undefined) gColorSort = s.gColorSort;
+        if (s.gMapScaleAlgorithm !== undefined) gMapScaleAlgorithm = s.gMapScaleAlgorithm;
+        if (s.gEditorScaleAlgorithm !== undefined) gEditorScaleAlgorithm = s.gEditorScaleAlgorithm;
+        if (s.gSelectedColorMode !== undefined) gSelectedColorMode = s.gSelectedColorMode;
+        if (s.selectedPaintColor !== undefined) selectedPaintColor = s.selectedPaintColor;
+        if (s.archiveExpanded !== undefined) archiveExpanded = s.archiveExpanded;
+        if (s.panelPosition !== undefined) panelPosition = s.panelPosition;
+        if (s.fabPosition !== undefined) fabPosition = s.fabPosition;
+        if (s.panelOpen !== undefined) panelOpen = s.panelOpen;
+        if (s.performanceMode !== undefined) performanceMode = s.performanceMode;
+        if (s.walkthroughSeen !== undefined) walkthroughSeen = s.walkthroughSeen;
+        if (s.lastSeenVersion !== undefined) lastSeenVersion = s.lastSeenVersion;
+        if (s.uiTheme !== undefined) uiTheme = s.uiTheme;
     }
 
+    const PRESET_NAME_MAX = 120;
+    function sanitizePresets(list) {
+        return (Array.isArray(list) ? list : [])
+            .filter((p) => p && typeof p.name === "string" && Array.isArray(p.colors))
+            .map((p) => ({ name: cleanText(p.name, "", PRESET_NAME_MAX), colors: paletteIndices(p.colors) }))
+            .filter((p) => p.name);
+    }
     async function loadUserPresets() {
         try {
             const v = await rawGet(PRESETS_KEY);
-            const arr = v ? JSON.parse(v) : [];
-            if (Array.isArray(arr)) {
-                return arr.filter((p) => p && typeof p.name === "string" && Array.isArray(p.colors))
-                    .map((p) => ({ name: p.name, colors: p.colors.filter((n) => Number.isInteger(n)) }));
-            }
-        } catch (e) {  }
-        return [];
+            return sanitizePresets(v ? JSON.parse(v) : []);
+        } catch (e) { return []; }
     }
     function saveUserPresets() { rawSet(PRESETS_KEY, JSON.stringify(userPresets)); }
 
@@ -450,6 +506,94 @@
         colorUsage: t._usageFor === colorUsageSignature(t) ? t._usage : null,
         colorUsageFor: t._usageFor
     });
+
+    // ---- Input normalisation (audit X-16, X-27, OV-5) ---------------------
+    // Saved templates, backups and share codes come from files and codes that
+    // players pass around: every field is checked and repaired here, and
+    // unknown fields are dropped.
+    const TEMPLATE_NAME_MAX = 200;
+    const SHARED_NAME_MAX = 120;
+    /** Text without control characters, trimmed and capped. */
+    function cleanText(value, fallback = "", max = TEMPLATE_NAME_MAX) {
+        let out = "";
+        for (const ch of String(value ?? "")) {
+            const c = ch.codePointAt(0);
+            out += c < 32 || (c >= 127 && c < 160) || c === 0x2028 || c === 0x2029 ? " " : ch;
+        }
+        out = [...out.trim()].slice(0, max).join("").trim();
+        return out || fallback;
+    }
+    const isPaletteIndex = (v) => Number.isInteger(v) && !!PALETTE_BY_INDEX[v];
+    const paletteIndices = (list) => (Array.isArray(list) ? [...new Set(list.filter(isPaletteIndex))] : []);
+    const finiteNumber = (v) => {
+        const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+        return Number.isFinite(n) ? n : null;
+    };
+    const positiveSize = (v) => { const n = finiteNumber(v); return n != null && n > 0 ? Math.max(1, Math.round(n)) : null; };
+    const isImageDataUrl = (v) => typeof v === "string" && /^data:image\//i.test(v);
+
+    /** A normalised record as a live template: the stored colour counts become the cache. */
+    function liveTemplate(record) {
+        const { colorUsage, colorUsageFor, ...t } = record;
+        if (colorUsage && colorUsageFor === colorUsageSignature(t)) {
+            t._usage = colorUsage.map((u) => ({ index: u.index, count: u.count, name: PALETTE_BY_INDEX[u.index].name, rgb: PALETTE_BY_INDEX[u.index].rgb }));
+            t._usageFor = colorUsageFor;
+        }
+        return t;
+    }
+
+    /** One stored template record, repaired; null when it cannot be used. */
+    function normalizeTemplateRecord(raw, requireImage = true) {
+        if (!raw || typeof raw !== "object") return null;
+        if (requireImage && !isImageDataUrl(raw.dataUrl)) return null;
+        let w = positiveSize(raw.w), h = positiveSize(raw.h);
+        const naturalW = positiveSize(raw.naturalW), naturalH = positiveSize(raw.naturalH);
+        if (w == null || h == null) { w = naturalW; h = naturalH; }
+        if (w == null || h == null) return null;
+        const safe = safeWorkingSize(w, h);
+        if (safe.scaled) { w = safe.w; h = safe.h; }
+        const id = finiteNumber(raw.id);
+        const opacity = finiteNumber(raw.opacity);
+        const bool = (v, fallback) => (typeof v === "boolean" ? v : fallback);
+        const gx = finiteNumber(raw.gx), gy = finiteNumber(raw.gy);
+        const usage = Array.isArray(raw.colorUsage)
+            ? raw.colorUsage.filter((u) => isPaletteIndex(u?.index) && Number.isFinite(u.count) && u.count > 0).map((u) => ({ index: u.index, count: Math.floor(u.count) }))
+            : null;
+        return {
+            id: id != null && id > 0 && Number.isInteger(id) ? id : null,
+            name: cleanText(raw.name),
+            dataUrl: isImageDataUrl(raw.dataUrl) ? raw.dataUrl : null,
+            naturalW: naturalW ?? w, naturalH: naturalH ?? h,
+            gx: wrapHorizontal(Math.round(gx ?? 0)),
+            gy: clamp(Math.round(gy ?? 0), 0, Math.max(0, WORLD_PIXELS - h)),
+            w, h,
+            opacity: opacity == null ? 0.7 : clamp(opacity, 0, 1),
+            visible: bool(raw.visible, true), locked: bool(raw.locked, false), aspectLock: bool(raw.aspectLock, true),
+            collapsed: bool(raw.collapsed, false), archived: bool(raw.archived, false),
+            disabled: paletteIndices(raw.disabled),
+            colorUsage: usage,
+            colorUsageFor: typeof raw.colorUsageFor === "string" ? raw.colorUsageFor.slice(0, 64) : null
+        };
+    }
+
+    /** A list of stored templates: repaired records with unique ids and names. */
+    function normalizeTemplateList(list, requireImage = true) {
+        const out = [], used = new Set();
+        for (const raw of Array.isArray(list) ? list : []) {
+            const t = normalizeTemplateRecord(raw, requireImage);
+            if (!t) continue;
+            if (t.id != null && !used.has(t.id)) used.add(t.id);
+            else t.id = null;
+            out.push(t);
+        }
+        let next = 1;
+        for (const id of used) next = Math.max(next, id + 1);
+        for (const t of out) {
+            if (t.id == null) t.id = next++;
+            if (!t.name) t.name = `template ${t.id}`;
+        }
+        return out;
+    }
 
     const BACKUP_FORMAT = "openplace-template-overlay-backup";
     function downloadBackup() {
@@ -465,14 +609,17 @@
 
     async function importBackup(file) {
         showToast("Reading backup…", "progress", 0);
-        const backup = JSON.parse(await file.text());
+        let backup = null;
+        try { backup = JSON.parse(await file.text()); } catch (_) { backup = null; }
         if (!backup || backup.format !== BACKUP_FORMAT || !Array.isArray(backup.templates) || !Array.isArray(backup.presets)) throw new Error("This is not a valid openplace Template Overlay backup.");
-        const templatesBackup = backup.templates.filter((t) => t && typeof t.dataUrl === "string" && /^data:image\//.test(t.dataUrl) && Number.isFinite(t.w) && Number.isFinite(t.h) && t.w > 0 && t.h > 0);
-        if (!confirm(`Restore ${templatesBackup.length} template${templatesBackup.length === 1 ? "" : "s"}? This replaces your current templates, presets, and settings.`)) { showToast("Backup import cancelled.", "info"); return; }
+        const templatesBackup = normalizeTemplateList(backup.templates);
+        const skipped = backup.templates.length - templatesBackup.length;
+        const skippedNote = skipped ? ` ${skipped} damaged entr${skipped === 1 ? "y is" : "ies are"} skipped.` : "";
+        if (!confirm(`Restore ${templatesBackup.length} template${templatesBackup.length === 1 ? "" : "s"}?${skippedNote} This replaces your current templates, presets, and settings.`)) { showToast("Backup import cancelled.", "info"); return; }
         clearTimeout(saveTimer);
         const stored = await rawSet(STORE_KEY, JSON.stringify(templatesBackup));
-        const storedPresets = await rawSet(PRESETS_KEY, JSON.stringify(backup.presets));
-        const storedSettings = await rawSet(SETTINGS_KEY, JSON.stringify(backup.settings && typeof backup.settings === "object" ? backup.settings : {}));
+        const storedPresets = await rawSet(PRESETS_KEY, JSON.stringify(sanitizePresets(backup.presets)));
+        const storedSettings = await rawSet(SETTINGS_KEY, JSON.stringify(sanitizeSettings(backup.settings)));
         if (!stored || !storedPresets || !storedSettings) {
             throw new Error("The backup could not be stored: the browser storage is full. Remove some templates and try again.");
         }
@@ -611,33 +758,6 @@
         if (t._imgEl) return Promise.resolve(t._imgEl);
         if (!t._imgPromise) t._imgPromise = loadImage(t.dataUrl).then((im) => { t._imgEl = im; return im; });
         return t._imgPromise;
-    }
-
-    async function buildSourceImage(t) {
-        const img = await ensureImg(t);
-        const disabled = t.disabled || [];
-
-        const contentSig = renderSig(t);
-        if (t._procCanvas && t._procSig === contentSig) return t._procCanvas;
-
-        const pc = document.createElement("canvas");
-        pc.width = t.naturalW; pc.height = t.naturalH;
-        const pctx = pc.getContext("2d", { willReadFrequently: true });
-        pctx.imageSmoothingEnabled = false;
-        pctx.drawImage(img, 0, 0);
-        const data = pctx.getImageData(0, 0, pc.width, pc.height);
-        const d = data.data;
-        const ds = new Set(disabled);
-        for (let i = 0; i < d.length; i += 4) {
-            if (d[i + 3] <= 128) { d[i + 3] = 0; continue; }
-            const c = closestInSet(d[i], d[i + 1], d[i + 2], PALETTE);
-            if (!c || ds.has(c.index)) { d[i + 3] = 0; continue; }
-            d[i] = c.rgb[0]; d[i + 1] = c.rgb[1]; d[i + 2] = c.rgb[2]; d[i + 3] = 255;
-        }
-        if (gOutlineMode !== "off") applyOutline(d, pc.width, pc.height, gOutlineMode);
-        pctx.putImageData(data, 0, 0);
-        t._procCanvas = pc; t._procSig = contentSig;
-        return pc;
     }
 
     function applyOutline(d, w, h, mode) {
@@ -828,12 +948,6 @@
         ctx.drawImage(src, 0, 0, sw, sh, 0, 0, dw, dh); return ctx.getImageData(0, 0, dw, dh).data;
     }
 
-    const tileBounds = (tx, ty) => {
-        const left = gpxToLng(tx * TILE_SIZE), right = gpxToLng((tx + 1) * TILE_SIZE);
-        const top = gpyToLat(ty * TILE_SIZE), bottom = gpyToLat((ty + 1) * TILE_SIZE);
-        return [[left, top], [right, top], [right, bottom], [left, bottom]];
-    };
-
     function rasterCoordinates(x0, x1, y0, y1) {
         const left = wrapHorizontal(x0), right = left + x1 - x0;
         const top = gpyToLat(y0), bottom = gpyToLat(y1);
@@ -877,10 +991,10 @@
         t._dotTiles.clear();
     }
 
+    // Odd, so a dot sits on the centre cell of its S × S block.
     const DOT_SCALE = SHRINK % 2 ? SHRINK : SHRINK + 1;
 
-    const dotFits = (t) => t.w * t.h <= DOT_FULL_PIXEL_LIMIT;
-    const largeDotTemplate = (t) => !dotFits(t);
+    const largeDotTemplate = (t) => t.w * t.h > DOT_FULL_PIXEL_LIMIT;
 
     function wrappedPixelDistance(value) {
         return Math.abs((((value + WORLD_PIXELS / 2) % WORLD_PIXELS) + WORLD_PIXELS) % WORLD_PIXELS - WORLD_PIXELS / 2);
@@ -1534,18 +1648,46 @@
     // Blend mode index (layer chunk) → canvas globalCompositeOperation.
     // Addition ≈ "lighter"; Subtract and Divide have no canvas equivalent.
     const ASE_BLEND = ["source-over", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity", "lighter", "source-over", "source-over"];
+    // Files are shared between players, so every size in them is checked
+    // before anything is allocated (audit OV-1 … OV-5).
+    const ASE_MAX_FILE_BYTES = 64 * 1024 * 1024;
+    const ASE_MAX_LAYERS = 4096;
+    const ASE_MAX_LAYER_TEMPLATES = 32;
+    const ASE_MAX_TILES = 1_048_576;
+    const MAX_INFLATE_BYTES = 256 * 1024 * 1024;
 
-    async function inflateZlib(bytes) {
+    const byteStream = (bytes) => new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } });
+
+    /** Inflate zlib data into at most `expected` bytes (audit OV-2): reading
+     *  stops once the output is full, so a small file cannot expand into GBs. */
+    async function inflateZlib(bytes, expected) {
         if (typeof DecompressionStream !== "function") throw new Error("this browser cannot decompress Aseprite files");
-        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
-        return new Uint8Array(await new Response(stream).arrayBuffer());
+        if (!(expected > 0) || expected > MAX_INFLATE_BYTES) throw new Error("the compressed image data is too large");
+        const out = new Uint8Array(expected);
+        let filled = 0;
+        const reader = byteStream(bytes).pipeThrough(new DecompressionStream("deflate")).getReader();
+        try {
+            while (filled < expected) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                const count = Math.min(value.length, expected - filled);
+                out.set(value.subarray(0, count), filled);
+                filled += count;
+            }
+        } finally {
+            reader.cancel().catch(() => {});
+        }
+        return filled === expected ? out : out.subarray(0, filled);
     }
 
     /**
-     * Parse an Aseprite file. Returns { width, height, frames, layers, flatten, renderLayer }:
-     * layers = the shown image/tilemap layers that have a cel in the first
-     * frame (back to front), flatten() = composited canvas, renderLayer(l) =
-     * that layer alone (full opacity, normal blend) on a sprite-sized canvas.
+     * Parse an Aseprite file. Returns { width, height, frames, depth, palette,
+     * layers, flatten, renderLayer, celPixels }: layers = the shown
+     * image/tilemap layers that have a cel in the first frame (back to front),
+     * flatten() = composited canvas, renderLayer(l) = that layer alone (full
+     * opacity, normal blend) on a sprite-sized canvas, celPixels(cel) = the
+     * cel's RGBA bytes. Sprites above the working limit (MAX_WORK_DIM,
+     * MAX_WORK_PIXELS) throw an error with code "too-large" (audit OV-4).
      */
     async function decodeAseprite(buffer) {
         const dv = new DataView(buffer), bytes = new Uint8Array(buffer);
@@ -1554,12 +1696,20 @@
         const frames = u16(6), width = u16(8), height = u16(10), depth = u16(12), flags = u32(14), transparentIndex = u8(28);
         if (depth !== 32 && depth !== 16 && depth !== 8) throw new Error(`unsupported color depth (${depth} bpp)`);
         if (!width || !height || !frames) throw new Error("the sprite is empty");
+        if (safeWorkingSize(width, height).scaled) {
+            const error = new Error(`the sprite is ${width}×${height}; the limit is ${MAX_WORK_DIM} px per side and ${MAX_WORK_PIXELS / 1e6} M pixels`);
+            error.code = "too-large";
+            throw error;
+        }
         const layerOpacityValid = !!(flags & 1), groupBlendValid = !!(flags & 2);
-        let palette = new Uint8Array(256 * 4).fill(255);
-        const ensurePalette = (n) => { if (n * 4 > palette.length) { const next = new Uint8Array(n * 4).fill(255); next.set(palette); palette = next; } };
+        // Indexed pixels are one byte: 256 entries are all a sprite can use
+        // (audit OV-1: declared sizes and packet offsets used to grow this).
+        const palette = new Uint8Array(256 * 4).fill(255);
+        const setColor = (i, r, g, b, a) => { if (i < 256) { palette[i * 4] = r; palette[i * 4 + 1] = g; palette[i * 4 + 2] = b; palette[i * 4 + 3] = a; } };
         let hasNewPalette = false;
         const layers = [], cels = [], tilesets = new Map();
-        const readString = (p) => { const len = u16(p); return [new TextDecoder().decode(bytes.subarray(p + 2, p + 2 + len)), p + 2 + len]; };
+        const maxCelPixels = Math.min(64_000_000, Math.max(4 * width * height, 4_194_304));
+        const readString = (p, max) => { const len = u16(p); return [cleanText(new TextDecoder().decode(bytes.subarray(p + 2, p + 2 + len)), "", max), p + 2 + len]; };
 
         let off = 128;
         if (off + 16 > buffer.byteLength) throw new Error("truncated file");
@@ -1577,36 +1727,40 @@
                 let q = p + 2, index = 0;
                 for (let packets = u16(p); packets > 0 && q + 2 <= end; packets--) {
                     index += u8(q); const count = u8(q + 1) || 256; q += 2;
-                    ensurePalette(index + count);
-                    for (let i = 0; i < count && q + 3 <= end; i++, index++, q += 3) {
-                        palette[index * 4] = u8(q) * scale; palette[index * 4 + 1] = u8(q + 1) * scale; palette[index * 4 + 2] = u8(q + 2) * scale; palette[index * 4 + 3] = 255;
-                    }
+                    for (let i = 0; i < count && q + 3 <= end; i++, index++, q += 3) setColor(index, u8(q) * scale, u8(q + 1) * scale, u8(q + 2) * scale, 255);
                 }
             } else if (type === 0x2019) {
                 hasNewPalette = true;
                 const from = u32(p + 4), to = u32(p + 8);
-                ensurePalette(Math.max(u32(p), to + 1));
                 let q = p + 20;
                 for (let i = from; i <= to && q + 6 <= end; i++) {
                     const entryFlags = u16(q);
-                    palette[i * 4] = u8(q + 2); palette[i * 4 + 1] = u8(q + 3); palette[i * 4 + 2] = u8(q + 4); palette[i * 4 + 3] = u8(q + 5);
+                    setColor(i, u8(q + 2), u8(q + 3), u8(q + 4), u8(q + 5));
                     q += 6;
-                    if (entryFlags & 1) q = readString(q)[1];
+                    if (entryFlags & 1) q += 2 + u16(q); // colour name: not needed
                 }
             } else if (type === 0x2004) {
+                if (layers.length >= ASE_MAX_LAYERS) throw new Error(`the file has more than ${ASE_MAX_LAYERS} layers`);
                 const lflags = u16(p), ltype = u16(p + 2), childLevel = u16(p + 4), blend = u16(p + 10), opacity = u8(p + 12);
-                const [name, q] = readString(p + 16);
-                layers.push({ index: layers.length, name, type: ltype, childLevel, blend, opacity, tilesetIndex: ltype === 2 ? u32(q) : -1, visible: !!(lflags & 1), background: !!(lflags & 8), reference: !!(lflags & 64), children: [], cels: [] });
+                const [name, q] = readString(p + 16, SHARED_NAME_MAX);
+                layers.push({ index: layers.length, name: name || `Layer ${layers.length + 1}`, type: ltype, childLevel, blend, opacity, tilesetIndex: ltype === 2 ? u32(q) : -1, visible: !!(lflags & 1), background: !!(lflags & 8), reference: !!(lflags & 64), children: [], cels: [] });
             } else if (type === 0x2005) {
                 const cel = { layerIndex: u16(p), x: i16(p + 2), y: i16(p + 4), opacity: u8(p + 6), type: u16(p + 7), zIndex: i16(p + 9) };
                 const q = p + 16;
                 if (cel.type === 0 || cel.type === 2) { cel.w = u16(q); cel.h = u16(q + 2); cel.data = bytes.subarray(q + 4, end); }
-                else if (cel.type === 3) { cel.w = u16(q); cel.h = u16(q + 2); cel.bitsPerTile = u16(q + 4) || 32; cel.idMask = u32(q + 6); cel.xMask = u32(q + 10); cel.yMask = u32(q + 14); cel.dMask = u32(q + 18); cel.data = bytes.subarray(q + 32, end); }
+                else if (cel.type === 3) {
+                    cel.w = u16(q); cel.h = u16(q + 2); cel.bitsPerTile = u16(q + 4) || 32; cel.idMask = u32(q + 6); cel.xMask = u32(q + 10); cel.yMask = u32(q + 14); cel.dMask = u32(q + 18); cel.data = bytes.subarray(q + 32, end);
+                    if (![8, 16, 32].includes(cel.bitsPerTile)) throw new Error(`unsupported tilemap format (${cel.bitsPerTile} bits per tile)`);
+                }
                 // Linked cels (type 1) can't point anywhere from the first frame.
-                if (cel.type !== 1 && cel.w && cel.h) cels.push(cel);
+                if (cel.type !== 1 && cel.w && cel.h) {
+                    if (cel.type !== 3 && cel.w * cel.h > maxCelPixels) throw new Error(`a ${cel.w}×${cel.h} cel is too large for a ${width}×${height} sprite`);
+                    cels.push(cel);
+                }
             } else if (type === 0x2023) {
                 const ts = { id: u32(p), flags: u32(p + 4), count: u32(p + 8), tw: u16(p + 12), th: u16(p + 14), data: null };
-                let q = readString(p + 32)[1];
+                let q = p + 32;
+                q += 2 + u16(q); // tileset name: not needed
                 if (ts.flags & 1) q += 8; // external file reference: nothing we can load
                 if (ts.flags & 2) { const len = u32(q); ts.data = bytes.subarray(q + 4, Math.min(end, q + 4 + len)); }
                 tilesets.set(ts.id, ts);
@@ -1628,9 +1782,10 @@
         markShown(roots, true);
 
         const bytesPerPixel = depth / 8;
+        // The length check comes before the allocation (audit OV-3).
         const toRGBA = (raw, w, h, isBackground) => {
-            const out = new Uint8ClampedArray(w * h * 4);
             if (raw.length < w * h * bytesPerPixel) throw new Error("truncated image data");
+            const out = new Uint8ClampedArray(w * h * 4);
             if (depth === 32) out.set(raw.subarray(0, out.length));
             else if (depth === 16) for (let i = 0, j = 0; j < out.length; i += 2, j += 4) { out[j] = out[j + 1] = out[j + 2] = raw[i]; out[j + 3] = raw[i + 1]; }
             else for (let i = 0, j = 0; j < out.length; i++, j += 4) {
@@ -1640,31 +1795,43 @@
             }
             return out;
         };
+        const newCanvas = (w, h) => { const cv = document.createElement("canvas"); cv.width = w; cv.height = h; return cv; };
+        const release = (cv) => { cv.width = 0; cv.height = 0; };
         const rgbaCanvas = (rgba, w, h) => {
-            const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+            const cv = newCanvas(w, h);
             cv.getContext("2d").putImageData(new ImageData(rgba, w, h), 0, 0);
             return cv;
         };
-        const celBitmap = async (cel, isBackground) => rgbaCanvas(toRGBA(cel.type === 2 ? await inflateZlib(cel.data) : cel.data, cel.w, cel.h, isBackground), cel.w, cel.h);
+        const celPixels = async (cel, isBackground = false) => {
+            const need = cel.w * cel.h * bytesPerPixel;
+            return toRGBA(cel.type === 2 ? await inflateZlib(cel.data, need) : cel.data, cel.w, cel.h, isBackground);
+        };
         const tilesetCanvas = new Map();
         const tilesetImage = async (ts) => {
             if (!tilesetCanvas.has(ts.id)) {
                 const usable = ts.data && ts.count > 0 && ts.tw > 0 && ts.th > 0;
-                tilesetCanvas.set(ts.id, usable ? rgbaCanvas(toRGBA(await inflateZlib(ts.data), ts.tw, ts.th * ts.count, false), ts.tw, ts.th * ts.count) : null);
+                if (usable && ts.tw * ts.th * ts.count > MAX_WORK_PIXELS) throw new Error("a tileset is too large");
+                tilesetCanvas.set(ts.id, usable ? rgbaCanvas(toRGBA(await inflateZlib(ts.data, ts.tw * ts.th * ts.count * bytesPerPixel), ts.tw, ts.th * ts.count, false), ts.tw, ts.th * ts.count) : null);
             }
             return tilesetCanvas.get(ts.id);
         };
         const tilemapBitmap = async (cel, layer) => {
             const ts = tilesets.get(layer.tilesetIndex);
+            const tw = ts?.tw || 1, th = ts?.th || 1;
+            if (cel.w * tw * cel.h * th > maxCelPixels) throw new Error("a tilemap is too large for the sprite");
             const sheet = ts ? await tilesetImage(ts) : null;
-            const cv = document.createElement("canvas");
-            cv.width = Math.max(1, cel.w * (ts?.tw || 1)); cv.height = Math.max(1, cel.h * (ts?.th || 1));
+            const cv = newCanvas(Math.max(1, cel.w * tw), Math.max(1, cel.h * th));
             if (!sheet) return cv;
             const ctx = cv.getContext("2d");
-            const raw = await inflateZlib(cel.data);
-            const tdv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength), stride = cel.bitsPerTile / 8;
+            const stride = cel.bitsPerTile / 8;
+            const raw = await inflateZlib(cel.data, cel.w * cel.h * stride);
+            const tdv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
             const empty = (ts.flags & 4) ? 0 : 0xffffffff;
-            for (let ty = 0; ty < cel.h; ty++) for (let tx = 0; tx < cel.w; tx++) {
+            // Only the tiles that touch the sprite are drawn.
+            const tx0 = clamp(Math.floor(-cel.x / tw), 0, cel.w), tx1 = clamp(Math.ceil((width - cel.x) / tw), 0, cel.w);
+            const ty0 = clamp(Math.floor(-cel.y / th), 0, cel.h), ty1 = clamp(Math.ceil((height - cel.y) / th), 0, cel.h);
+            if ((tx1 - tx0) * (ty1 - ty0) > ASE_MAX_TILES) throw new Error("the tilemap has too many tiles");
+            for (let ty = ty0; ty < ty1; ty++) for (let tx = tx0; tx < tx1; tx++) {
                 const at = (ty * cel.w + tx) * stride;
                 if (at + stride > raw.length) return cv;
                 const value = stride === 1 ? tdv.getUint8(at) : stride === 2 ? tdv.getUint16(at, true) : tdv.getUint32(at, true);
@@ -1681,12 +1848,13 @@
             return cv;
         };
         const drawCel = async (ctx, layer, cel, alpha, blend) => {
-            const bitmap = cel.type === 3 ? await tilemapBitmap(cel, layer) : await celBitmap(cel, layer.background);
+            const bitmap = cel.type === 3 ? await tilemapBitmap(cel, layer) : rgbaCanvas(await celPixels(cel, layer.background), cel.w, cel.h);
             ctx.save();
             ctx.globalAlpha = alpha;
             ctx.globalCompositeOperation = blend;
             ctx.drawImage(bitmap, cel.x, cel.y);
             ctx.restore();
+            release(bitmap);
         };
         const layerAlpha = (layer) => layerOpacityValid ? layer.opacity / 255 : 1;
         const blendOp = (mode) => ASE_BLEND[mode] || "source-over";
@@ -1702,41 +1870,53 @@
             for (const it of items) {
                 if (it.cel) { await drawCel(ctx, it.layer, it.cel, (it.cel.opacity / 255) * layerAlpha(it.layer), blendOp(it.layer.blend)); continue; }
                 if (!groupBlendValid) { await renderList(it.layer.children, ctx); continue; }
-                const cv = document.createElement("canvas"); cv.width = width; cv.height = height;
+                const cv = newCanvas(width, height);
                 await renderList(it.layer.children, cv.getContext("2d"));
                 ctx.save(); ctx.globalAlpha = layerAlpha(it.layer); ctx.globalCompositeOperation = blendOp(it.layer.blend); ctx.drawImage(cv, 0, 0); ctx.restore();
+                release(cv);
             }
         };
         const flatten = async () => {
-            const cv = document.createElement("canvas"); cv.width = width; cv.height = height;
+            const cv = newCanvas(width, height);
             await renderList(roots, cv.getContext("2d"));
             return cv;
         };
         const renderLayer = async (layer) => {
-            const cv = document.createElement("canvas"); cv.width = width; cv.height = height;
+            const cv = newCanvas(width, height);
             const ctx = cv.getContext("2d");
             for (const cel of layer.cels) await drawCel(ctx, layer, cel, 1, "source-over");
             return cv;
         };
-        return { width, height, frames, layers: layers.filter((l) => l.shown && l.type !== 1 && l.cels.length), flatten, renderLayer };
+        return { width, height, frames, depth, palette, layers: layers.filter((l) => l.shown && l.type !== 1 && l.cels.length), flatten, renderLayer, celPixels };
     }
 
-    /** prepareImageFile() for Aseprite files: the flattened first frame, plus
-     *  per-layer preparation for the "one template per layer" import. */
-    async function prepareAsepriteFile(file) {
+    const tooLargeMessage = (file) => `${file.name} is too large for this browser to decode safely.`;
+
+    /** Read and parse an Aseprite file (no image is prepared yet). */
+    async function decodeAsepriteFile(file) {
+        if (file.size > ASE_MAX_FILE_BYTES) throw new Error(tooLargeMessage(file));
         showToast(`Decoding ${file.name}…`, "progress", 0);
-        let ase;
-        try { ase = await decodeAseprite(await file.arrayBuffer()); }
-        catch (e) { throw new Error(`Aseprite decode failed: ${e?.message || e}`); }
-        if (ase.width > 16384 || ase.height > 16384) throw new Error(`${ase.width}×${ase.height} is too large for the browser's canvas.`);
-        const safe = safeWorkingSize(ase.width, ase.height);
-        const prepareCanvas = async (canvas) => {
-            const result = safe.scaled ? await decodedFrameToImage(canvas, safe.w, safe.h) : await canvasToPreparedImage(canvas);
-            return { ...result, sourceW: ase.width, sourceH: ase.height, scaled: safe.scaled };
-        };
-        const prepared = await prepareCanvas(await ase.flatten());
-        prepared.ase = { layers: ase.layers, frames: ase.frames, prepareLayer: async (layer) => prepareCanvas(await ase.renderLayer(layer)) };
-        return prepared;
+        try { return await decodeAseprite(await file.arrayBuffer()); }
+        catch (e) {
+            if (e?.code === "too-large") throw new Error(tooLargeMessage(file));
+            throw new Error(`Aseprite decode failed: ${e?.message || e}`);
+        }
+    }
+
+    /** Encode one rendered Aseprite canvas, then free it. */
+    async function prepareAsepriteCanvas(ase, canvas) {
+        try {
+            const result = await canvasToPreparedImage(canvas);
+            return { ...result, sourceW: ase.width, sourceH: ase.height, scaled: false };
+        } finally {
+            canvas.width = 0; canvas.height = 0;
+        }
+    }
+
+    /** prepareImageFile() for Aseprite files: the flattened first frame. */
+    async function prepareAsepriteFile(file) {
+        const ase = await decodeAsepriteFile(file);
+        return prepareAsepriteCanvas(ase, await ase.flatten());
     }
 
     /** Modal choice: resolves with the picked option's value, or null on cancel / Escape / backdrop click. */
@@ -1837,35 +2017,59 @@
 
     async function createTemplateFromFile(file, lngLat) {
         try {
+            if (isAsepriteFile(file)) return await createTemplatesFromAseprite(file, lngLat);
             const prepared = await prepareImageFile(file);
-            const base = file.name.replace(/\.[^.]+$/, "");
-            const layers = prepared.ase?.layers || [];
-            if (layers.length > 1) {
-                const frameNote = prepared.ase.frames > 1 ? ` Only the first of ${prepared.ase.frames} frames is used.` : "";
-                const choice = await chooseDialog({
-                    title: `“${file.name}” has ${layers.length} layers`,
-                    text: `Add each visible layer as its own template (they stay aligned, so you can show, lock and check them separately), or flatten them into one template?${frameNote}`,
-                    options: [{ value: "layers", label: `${layers.length} templates — one per layer` }, { value: "single", label: "One flattened template" }]
-                });
-                if (!choice) { showToast("Import cancelled.", "info"); return null; }
-                if (choice === "layers") {
-                    let first = null, position = null;
-                    for (const layer of layers) {
-                        showToast(`Preparing layer “${layer.name}”…`, "progress", 0);
-                        const p = await prepared.ase.prepareLayer(layer);
-                        // Every layer canvas is sprite-sized: pin the rest to the first one's spot.
-                        const t = await addTemplateFromDataUrl(p.dataUrl, `${base} – ${layer.name}`, lngLat, p.img, position);
-                        if (!t) break;
-                        if (!first) { first = t; position = [t.gx, t.gy]; }
-                    }
-                    if (first) showToast(`Added ${layers.length} layer templates from “${file.name}”.`, "success");
-                    return first;
-                }
-            }
-            const t = await addTemplateFromDataUrl(prepared.dataUrl, base, lngLat, prepared.img);
+            const t = await addTemplateFromDataUrl(prepared.dataUrl, file.name.replace(/\.[^.]+$/, ""), lngLat, prepared.img);
             if (t) showToast(prepared.scaled ? `Added “${file.name}” at ${prepared.img.naturalWidth}×${prepared.img.naturalHeight}.` : `Added “${file.name}”.`, "success");
             return t;
         } catch (e) { LOG("image import failed", e); const m = importError(file, e); showToast(m, "error", 7000); return null; }
+    }
+
+    /** Aseprite import: ask first, then prepare only the chosen variant (audit OV-7). */
+    async function createTemplatesFromAseprite(file, lngLat) {
+        const base = file.name.replace(/\.[^.]+$/, "");
+        const ase = await decodeAsepriteFile(file);
+        const layers = ase.layers;
+        let choice = "single";
+        if (layers.length > 1 && layers.length <= ASE_MAX_LAYER_TEMPLATES) {
+            const frameNote = ase.frames > 1 ? ` Only the first of ${ase.frames} frames is used.` : "";
+            choice = await chooseDialog({
+                title: `“${file.name}” has ${layers.length} layers`,
+                text: `Add each visible layer as its own template (they stay aligned, so you can show, lock and check them separately), or flatten them into one template?${frameNote}`,
+                options: [{ value: "layers", label: `${layers.length} templates — one per layer` }, { value: "single", label: "One flattened template" }]
+            });
+            if (!choice) { showToast("Import cancelled.", "info"); return null; }
+        }
+        if (choice === "layers") {
+            let first = null, position = null, added = 0;
+            const partial = () => `Added ${added} of ${layers.length} layer templates from “${file.name}”.`;
+            for (const layer of layers) {
+                let t = null;
+                try {
+                    showToast(`Preparing layer “${layer.name}” (${added + 1} of ${layers.length})…`, "progress", 0);
+                    const p = await prepareAsepriteCanvas(ase, await ase.renderLayer(layer));
+                    // Every layer canvas is sprite-sized: pin the rest to the first one's spot.
+                    t = await addTemplateFromDataUrl(p.dataUrl, `${base} – ${layer.name}`, lngLat, p.img, position);
+                } catch (e) {
+                    LOG("layer import failed", e);
+                    showToast(`${added ? partial() + " " : ""}Layer “${layer.name}” failed: ${e?.message || "unknown browser error"}`, "error", 8000);
+                    return first;
+                }
+                if (!t) {
+                    if (added) showToast(partial(), "error", 7000);
+                    return first;
+                }
+                added++;
+                if (!first) { first = t; position = [t.gx, t.gy]; }
+            }
+            showToast(`Added ${added} layer templates from “${file.name}”.`, "success");
+            return first;
+        }
+        const prepared = await prepareAsepriteCanvas(ase, await ase.flatten());
+        const t = await addTemplateFromDataUrl(prepared.dataUrl, base, lngLat, prepared.img);
+        const flattenedNote = layers.length > ASE_MAX_LAYER_TEMPLATES ? ` Its ${layers.length} layers were flattened (one template per layer works up to ${ASE_MAX_LAYER_TEMPLATES} layers).` : "";
+        if (t) showToast(`Added “${file.name}”.${flattenedNote}`, "success", flattenedNote ? 7000 : 3500);
+        return t;
     }
 
     async function addTemplateFromDataUrl(dataUrl, name, lngLat, loadedImg = null, globalPosition = null) {
@@ -1892,7 +2096,7 @@
         const id = nextId++;
         const t = {
             id,
-            name: name || `template ${id}`,
+            name: cleanText(name, `template ${id}`),
             dataUrl, naturalW, naturalH,
             gx, gy, w: safe.w, h: safe.h,
             opacity: 0.7, visible: true, locked: false, archived: false,
@@ -1923,7 +2127,6 @@
     const unwrapHorizontalNear = (x, reference) => x + Math.round((reference - x) / WORLD_PIXELS) * WORLD_PIXELS;
 
     function resetTemplateCaches(t) {
-        t._procCanvas = null; t._procSig = null;
         t._gridCanvas = null; t._gridSig = null;
         t._mapPreview = null; t._mapPreviewSig = null; t._mapPreviewPromise = null; t._mapPreviewPromiseSig = null;
         t._usage = null; t._usageFor = null;
@@ -2041,7 +2244,21 @@
 
     const SHARE_CODE_PREFIX = "OPTT1";
     const MAX_SHARE_CODE_CHARS = 50_000_000;
-    const SHARE_SERVICE_ORIGIN = "https://snowy-base-78d1.olivierdb.workers.dev";
+    // Decompressed share payloads above this size are refused (audit X-27).
+    const MAX_SHARE_JSON_BYTES = 64 * 1024 * 1024;
+    // The host page may point the overlay at another share service before it
+    // loads the script (window.__openplaceShareServiceOrigin); https only,
+    // plus http on localhost for a local worker.
+    const DEFAULT_SHARE_SERVICE_ORIGIN = "https://snowy-base-78d1.olivierdb.workers.dev";
+    function serviceOrigin(value) {
+        if (typeof value !== "string" || !value) return null;
+        try {
+            const url = new URL(value);
+            const local = url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+            return url.protocol === "https:" || local ? url.origin : null;
+        } catch (_) { return null; }
+    }
+    const SHARE_SERVICE_ORIGIN = serviceOrigin(pageWin.__openplaceShareServiceOrigin) || DEFAULT_SHARE_SERVICE_ORIGIN;
     const SHORT_SHARE_CODE = /^[A-Za-z0-9]{10}$/;
     let shareDialog = null;
 
@@ -2059,14 +2276,30 @@
         return bytes;
     }
 
-    async function transformShareBytes(bytes, Stream) {
-        const stream = new Blob([bytes]).stream().pipeThrough(new Stream("gzip"));
-        return new Uint8Array(await new Response(stream).arrayBuffer());
+    /** gzip / gunzip through the browser's streams; `limit` bounds the output. */
+    async function transformShareBytes(bytes, Stream, limit = Infinity) {
+        const reader = byteStream(bytes).pipeThrough(new Stream("gzip")).getReader();
+        const chunks = [];
+        let total = 0;
+        try {
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                total += value.length;
+                if (total > limit) throw new Error("This share code is too large.");
+                chunks.push(value);
+            }
+        } finally {
+            reader.cancel().catch(() => {});
+        }
+        const out = new Uint8Array(total);
+        let at = 0;
+        for (const chunk of chunks) { out.set(chunk, at); at += chunk.length; }
+        return out;
     }
 
-    async function createShareCode(t) {
-        const preview = await createSharePreview(t);
-        const payload = { v: 3, n: t.name, d: t.dataUrl, r: preview, w: t.w, h: t.h, o: t.opacity, a: t.aspectLock, x: t.disabled || [], p: [t.gx, t.gy] };
+    /** Encode a share payload object as an OPTT1 code (gzip when the browser can). */
+    async function encodeSharePayload(payload) {
         const bytes = new TextEncoder().encode(JSON.stringify(payload));
         if (typeof CompressionStream === "function") {
             const compressed = await transformShareBytes(bytes, CompressionStream);
@@ -2074,10 +2307,35 @@
         }
         return SHARE_CODE_PREFIX + "J." + bytesToShareText(bytes);
     }
+    async function createShareCode(t) {
+        const preview = await createSharePreview(t);
+        return encodeSharePayload({ v: 3, n: t.name, d: t.dataUrl, r: preview, w: t.w, h: t.h, o: t.opacity, a: t.aspectLock, x: t.disabled || [], p: [t.gx, t.gy] });
+    }
+    /** The fields that make two shares "the same template" (image, size, look, place). */
+    const shareIdentityOf = (s) => ({ d: s.d, w: s.w, h: s.h, o: s.o, a: s.a, x: [...(s.x || [])].sort((a, b) => a - b), p: s.p });
+    const templateShareIdentity = (t) => shareIdentityOf({ d: t.dataUrl, w: t.w, h: t.h, o: t.opacity, a: t.aspectLock, x: t.disabled, p: [t.gx, t.gy] });
     async function createShareIdentity(t) {
-        const identity = { d: t.dataUrl, w: t.w, h: t.h, o: t.opacity, a: t.aspectLock, x: [...(t.disabled || [])].sort((a, b) => a - b), p: [t.gx, t.gy] };
-        const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(identity)));
+        const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(templateShareIdentity(t))));
         return bytesToShareText(new Uint8Array(hash));
+    }
+
+    /** A decoded share payload with every field checked (audit X-27): sizes
+     *  and the position are finite (sizes positive), the name is clean text. */
+    function normalizeSharePayload(payload) {
+        if (!payload || typeof payload !== "object" || ![1, 2, 3].includes(payload.v) || !isImageDataUrl(payload.d)) throw new Error("This share code does not contain a valid template image.");
+        const x = finiteNumber(payload.p?.[0]), y = finiteNumber(payload.p?.[1]);
+        const o = finiteNumber(payload.o);
+        return {
+            v: payload.v,
+            n: cleanText(payload.n, "Shared template", SHARED_NAME_MAX),
+            d: payload.d,
+            r: typeof payload.r === "string" && /^data:image\/png;base64,/i.test(payload.r) ? payload.r : null,
+            w: positiveSize(payload.w), h: positiveSize(payload.h),
+            o: o == null ? 0.7 : clamp(o, 0, 1),
+            a: payload.a !== false,
+            x: paletteIndices(payload.x),
+            p: Array.isArray(payload.p) && x != null && y != null ? [x, y] : null
+        };
     }
     async function readShareCode(code) {
         const text = String(code || "").trim();
@@ -2087,11 +2345,12 @@
         let bytes = shareTextToBytes(match[2]);
         if (match[1] === "G") {
             if (typeof DecompressionStream !== "function") throw new Error("This browser cannot open compressed share codes.");
-            bytes = await transformShareBytes(bytes, DecompressionStream);
+            bytes = await transformShareBytes(bytes, DecompressionStream, MAX_SHARE_JSON_BYTES);
         }
-        const payload = JSON.parse(new TextDecoder().decode(bytes));
-        if (![1, 2, 3].includes(payload?.v) || typeof payload.d !== "string" || !/^data:image\//i.test(payload.d)) throw new Error("This share code does not contain a valid template image.");
-        return payload;
+        if (bytes.length > MAX_SHARE_JSON_BYTES) throw new Error("This share code is too large.");
+        let payload = null;
+        try { payload = JSON.parse(new TextDecoder().decode(bytes)); } catch (_) { payload = null; }
+        return normalizeSharePayload(payload);
     }
 
     async function shareServiceRequest(path, options = {}) {
@@ -2334,6 +2593,15 @@
             const proof = await requestShareProof();
             showToast("Saving share code…", "progress", 0);
             const result = await storeShareCode(payload, proof, identity);
+            // An existing code is only handed out when it holds this very
+            // template (audit X-17 / SS-1: the service trusts the identity hash).
+            if (result.reused) {
+                showToast("Checking the existing share code…", "progress", 0);
+                const stored = await previewShareCode(result.code);
+                if (JSON.stringify(shareIdentityOf(stored)) !== JSON.stringify(templateShareIdentity(t))) {
+                    throw new Error("The sharing service returned an existing code that holds a different template, so it was not copied. Try again later.");
+                }
+            }
             showShareCode(result.code);
             const message = result.reused ? "Existing share code copied." : "Share code copied.";
             showToast(await copyToClipboard(result.code) ? message : "Share code is ready to copy.", "success", 5000);
@@ -2345,10 +2613,6 @@
     async function previewShareCode(code) {
         showToast("Reading shared template…", "progress", 0);
         return readShareCode(await resolveShareCode(code));
-    }
-
-    async function importShareCode(code) {
-        return importSharedTemplate(await previewShareCode(code));
     }
 
     async function importSharedTemplate(shared) {
@@ -2524,7 +2788,6 @@
         const t = selected();
         const farAway = !!map && map.getZoom() < MIN_TEMPLATE_ZOOM;
         const showBox = !!t && !farAway && !t.locked && !t.archived;
-        const show = showBox;
         const showDl = !!(dlOutline && dlC1 && dlC2 && dlPoly);
         const showRuler = !!(rulerStart && rulerEnd && rulerLine && rulerLabel);
         const visible = showBox || showDl || showRuler;
@@ -2597,7 +2860,7 @@
         outline.setAttribute("points", pts);
         fillPoly.setAttribute("points", pts);
 
-        fillPoly.style.pointerEvents = show ? "all" : "none";
+        fillPoly.style.pointerEvents = "all";
 
         const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
         const pos = {
@@ -2611,12 +2874,12 @@
             el.setAttribute("height", handleSize);
             el.setAttribute("x", p[0] - handleSize / 2);
             el.setAttribute("y", p[1] - handleSize / 2);
-            el.style.display = show ? "block" : "none";
-            el.style.pointerEvents = show ? "auto" : "none";
+            el.style.display = "block";
+            el.style.pointerEvents = "auto";
         }
 
         const { tx, ty, px, py } = gpToTilePixel(t.gx, t.gy);
-        labelEl.style.display = show ? "block" : "none";
+        labelEl.style.display = "block";
         labelEl.textContent = `${t.w}×${t.h}px  @ tile ${tx},${ty} px ${px},${py}`;
         labelEl.style.left = `${tl[0]}px`;
         labelEl.style.top = `${Math.min(tl[1], tr[1]) - 22}px`;
@@ -2824,7 +3087,10 @@
                 const res = await fetch(url, { mode: "cors" });
                 if (!res.ok) throw new Error("HTTP " + res.status);
                 const blob = await res.blob();
-                const name = decodeURIComponent((url.split("/").pop() || "").split("?")[0]) || "dropped-image";
+                const rawName = (url.split("/").pop() || "").split("?")[0];
+                let name = rawName;
+                try { name = decodeURIComponent(rawName); } catch (_) { /* malformed %-escape: keep the raw text */ }
+                name = cleanText(name, "dropped-image");
                 if (!/^image\//.test(blob.type || "") && !isAsepriteFile({ name })) throw new Error("The link does not point to an image.");
                 await importAll([new File([blob], name, { type: blob.type })]);
             } catch (err) {
@@ -2861,11 +3127,6 @@
         statusMsg = msg || "";
         if (statusToastId) hideToast(statusToastId);
         statusToastId = statusMsg ? showToast(statusMsg, kind, ms) : 0;
-    }
-
-    function flashStatus(msg, ms = 2500, kind = "info") {
-        statusMsg = msg || "";
-        showToast(statusMsg, kind, ms);
     }
 
     function announceUpdate() {
@@ -3121,12 +3382,12 @@
             tpInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doTeleport(); } });
 
             panel.querySelector(".rtpl-tp-pick").addEventListener("click", async () => {
-                if (!lastPixel) { flashStatus("Click a pixel on the map first.", 3500, "error"); return; }
+                if (!lastPixel) { setStatus("Click a pixel on the map first.", "error"); return; }
                 const { tx, ty, px, py } = gpToTilePixel(lastPixel.gx, lastPixel.gy);
                 const s = coordString(tx, ty, px, py);
                 tpInput.value = s;
                 const ok = await copyToClipboard(s);
-                flashStatus(ok ? `Copied: ${s}` : s);
+                setStatus(ok ? `Copied: ${s}` : s, "info", 2500);
             });
         }
         fileInput.addEventListener("change", async (e) => {
@@ -3604,10 +3865,12 @@
         const card = panelBody.querySelector(`[data-card="${t.id}"]`);
         if (!card) return;
         const dim = card.querySelector(".rtpl-dim");
-        if (dim) {
-            const { tx, ty, px, py } = gpToTilePixel(t.gx, t.gy);
-            dim.textContent = `${t.w}×${t.h}px · tile ${tx},${ty} px ${px},${py}`;
-        }
+        if (dim) dim.textContent = templateDimText(t);
+    }
+
+    function templateDimText(t) {
+        const { tx, ty, px, py } = gpToTilePixel(t.gx, t.gy);
+        return `${t.w}×${t.h}px · tile ${tx},${ty} px ${px},${py}`;
     }
 
     function attachReorder(card, handle) {
@@ -3679,8 +3942,13 @@
             const card = document.createElement("div");
             card.className = "rtpl-card" + (t.id === selectedId ? " rtpl-sel" : "") + (t.collapsed ? " rtpl-collapsed" : "");
             card.dataset.card = t.id;
-            const { tx, ty, px, py } = gpToTilePixel(t.gx, t.gy);            if (t.archived) {
-                card.innerHTML = `<div class="rtpl-row1"><div class="rtpl-meta"><div class="rtpl-name">${escapeHtml(t.name)}</div><div class="rtpl-dim">${t.w}×${t.h}px · tile ${tx},${ty} px ${px},${py}</div></div><button class="rtpl-toggle rtpl-go">Go to</button><button class="rtpl-toggle rtpl-del">Delete</button></div><div class="rtpl-row3"><button class="rtpl-toggle rtpl-unarchive">Unarchive</button></div>`;
+            const { tx, ty, px, py } = gpToTilePixel(t.gx, t.gy);
+            // Template data reaches the DOM as text and property values only,
+            // never inside HTML strings (audit X-16).
+            if (t.archived) {
+                card.innerHTML = `<div class="rtpl-row1"><div class="rtpl-meta"><div class="rtpl-name"></div><div class="rtpl-dim"></div></div><button class="rtpl-toggle rtpl-go">Go to</button><button class="rtpl-toggle rtpl-del">Delete</button></div><div class="rtpl-row3"><button class="rtpl-toggle rtpl-unarchive">Unarchive</button></div>`;
+                card.querySelector(".rtpl-name").textContent = t.name;
+                card.querySelector(".rtpl-dim").textContent = templateDimText(t);
                 card.querySelector(".rtpl-go").addEventListener("click", () => goToTemplate(t));
                 card.querySelector(".rtpl-del").addEventListener("click", () => { if (confirm(`Delete template "${t.name}"? This cannot be undone.`)) deleteTemplate(t.id); });
                 card.querySelector(".rtpl-unarchive").addEventListener("click", () => setTemplateArchived(t, false));
@@ -3691,11 +3959,11 @@
                 <div class="rtpl-row1">
                     <span class="rtpl-drag" title="Drag to reorder — top of the list is painted on top of overlaps">⠿</span>
                     <button class="rtpl-caret" title="Minimize / expand">${t.collapsed ? "▸" : "▾"}</button>
-                    <input type="checkbox" class="rtpl-vischk" ${t.visible ? "checked" : ""} title="Show / hide">
+                    <input type="checkbox" class="rtpl-vischk" title="Show / hide">
                     <img class="rtpl-thumb" alt="">
                     <div class="rtpl-meta">
-                        <input class="rtpl-name" value="${escapeHtml(t.name)}">
-                        <div class="rtpl-dim">${t.w}×${t.h}px · tile ${tx},${ty} px ${px},${py}</div>
+                        <input class="rtpl-name">
+                        <div class="rtpl-dim"></div>
                     </div>
                     ${t.locked ? "" : `<button class="rtpl-icon rtpl-edit-img" title="Edit / dither image">✏️</button>`}
                     <button class="rtpl-icon rtpl-go" title="Go to template">📍</button>
@@ -3703,7 +3971,7 @@
                 </div>
                 <div class="rtpl-row2">
                     <label class="rtpl-op">Opacity
-                        <input type="range" class="rtpl-opacity" min="0" max="1" step="0.05" value="${t.opacity}">
+                        <input type="range" class="rtpl-opacity" min="0" max="1" step="0.05">
                     </label>
                 </div>
                 <div class="rtpl-collapsible">
@@ -3716,12 +3984,12 @@
                     </div>
                     <div class="rtpl-row3"><button class="rtpl-toggle rtpl-archive">Archive template</button></div>${t.locked ? "" : `
                     <div class="rtpl-row3">
-                        <label class="rtpl-num">X tile<input type="number" class="rtpl-tx" value="${tx}"></label>
-                        <label class="rtpl-num">Y tile<input type="number" class="rtpl-ty" value="${ty}"></label>
+                        <label class="rtpl-num">X tile<input type="number" class="rtpl-tx"></label>
+                        <label class="rtpl-num">Y tile<input type="number" class="rtpl-ty"></label>
                     </div>
                     <div class="rtpl-row3">
-                        <label class="rtpl-num">X px<input type="number" class="rtpl-px" min="1" max="1000" value="${px}"></label>
-                        <label class="rtpl-num">Y px<input type="number" class="rtpl-py" min="1" max="1000" value="${py}"></label>
+                        <label class="rtpl-num">X px<input type="number" class="rtpl-px" min="1" max="1000"></label>
+                        <label class="rtpl-num">Y px<input type="number" class="rtpl-py" min="1" max="1000"></label>
                     </div>
                     <div class="rtpl-row3">
                         <button class="rtpl-toggle rtpl-usepixel" title="Place this template's top-left at the last pixel you clicked on the map">Use selected pixel</button>
@@ -3730,6 +3998,16 @@
                     <div class="rtpl-colors"></div>
                 </div>
             `;
+            card.querySelector(".rtpl-vischk").checked = !!t.visible;
+            card.querySelector(".rtpl-name").value = t.name;
+            card.querySelector(".rtpl-dim").textContent = templateDimText(t);
+            card.querySelector(".rtpl-opacity").value = String(t.opacity);
+            if (!t.locked) {
+                card.querySelector(".rtpl-tx").value = String(tx);
+                card.querySelector(".rtpl-ty").value = String(ty);
+                card.querySelector(".rtpl-px").value = String(px);
+                card.querySelector(".rtpl-py").value = String(py);
+            }
 
             card.addEventListener("pointerdown", (e) => {
                 // label: the color-list rows — rebuilding the panel mid-press
@@ -3756,12 +4034,9 @@
             card.querySelector(".rtpl-go").addEventListener("click", () => goToTemplate(t));
             card.querySelector(".rtpl-share")?.addEventListener("click", () => shareTemplate(t));
 
-            for (const sel of [".rtpl-dim"]) {
-                const el = card.querySelector(sel);
-                if (!el) continue;
-                el.title = "Click to copy coordinates";
-                el.addEventListener("click", (e) => { e.stopPropagation(); copyTemplateCoords(t); });
-            }
+            const dimEl = card.querySelector(".rtpl-dim");
+            dimEl.title = "Click to copy coordinates";
+            dimEl.addEventListener("click", (e) => { e.stopPropagation(); copyTemplateCoords(t); });
             card.querySelector(".rtpl-edit-img")?.addEventListener("click", () => {
                 openEditor();
                 editorSetSource(t.dataUrl, t.name, t.id);
@@ -3832,7 +4107,7 @@
                     card.querySelector(sel).addEventListener("change", applyPos);
                 }
                 card.querySelector(".rtpl-usepixel").addEventListener("click", async () => {
-                    if (!lastPixel) { flashStatus("Click a pixel on the map first, then use this.", 3500, "error"); return; }
+                    if (!lastPixel) { setStatus("Click a pixel on the map first, then use this.", "error"); return; }
                     t.gx = wrapHorizontal(lastPixel.gx);
                     t.gy = clamp(lastPixel.gy, 0, WORLD_PIXELS - t.h);
                     markGeometryChanged(t);
@@ -4486,16 +4761,6 @@
         ["sierra", "Sierra"], ["sierraLite", "Sierra Lite"], ["bayer4", "Ordered 4×4"], ["bayer8", "Ordered 8×8"]
     ];
 
-    const nearest = (set, r, g, b) => {
-        let best = set[0], bd = Infinity;
-        for (const c of set) {
-            const dr = r - c.rgb[0], dg = g - c.rgb[1], db = b - c.rgb[2];
-            const d = dr * dr + dg * dg + db * db;
-            if (d < bd) { bd = d; best = c; }
-        }
-        return best;
-    };
-
     function ditherTo(src, w, h, set, algo, strength, scaleAlgorithm) {
         const cv = document.createElement("canvas");
         cv.width = w; cv.height = h;
@@ -4516,7 +4781,7 @@
                     const i = (y * w + x) * 4;
                     if (d[i + 3] <= 128) { d[i + 3] = 0; continue; }
                     const bias = (m[y % n][x % n] / denom - 0.5) * amount;
-                    const c = nearest(set, d[i] + bias, d[i + 1] + bias, d[i + 2] + bias);
+                    const c = closestInSet(d[i] + bias, d[i + 1] + bias, d[i + 2] + bias, set);
                     d[i] = c.rgb[0]; d[i + 1] = c.rgb[1]; d[i + 2] = c.rgb[2]; d[i + 3] = 255;
                 }
             }
@@ -4528,7 +4793,7 @@
         if (!kernel) {
             for (let i = 0; i < d.length; i += 4) {
                 if (d[i + 3] <= 128) { d[i + 3] = 0; continue; }
-                const c = nearest(set, d[i], d[i + 1], d[i + 2]);
+                const c = closestInSet(d[i], d[i + 1], d[i + 2], set);
                 d[i] = c.rgb[0]; d[i + 1] = c.rgb[1]; d[i + 2] = c.rgb[2]; d[i + 3] = 255;
             }
             ctx.putImageData(imgData, 0, 0);
@@ -4543,7 +4808,7 @@
                 const x = ltr ? k : (w - 1 - k);
                 const p = y * w + x, i = p * 4;
                 if (d[i + 3] <= 128) { d[i + 3] = 0; continue; }
-                const c = nearest(set, rf[p], gf[p], bf[p]);
+                const c = closestInSet(rf[p], gf[p], bf[p], set);
                 const er = (rf[p] - c.rgb[0]) * s, eg = (gf[p] - c.rgb[1]) * s, eb = (bf[p] - c.rgb[2]) * s;
                 d[i] = c.rgb[0]; d[i + 1] = c.rgb[1]; d[i + 2] = c.rgb[2]; d[i + 3] = 255;
                 for (const [dx, dy, wt] of kernel.k) {
@@ -5252,6 +5517,8 @@
         guardedSetStyleMaps.add(m);
         const original = m.setStyle;
         m.setStyle = function (...args) {
+            // setStyle(null) is how map.remove() tears the map down: nothing to lift or re-add.
+            if (args[0] == null) return original.apply(this, args);
             if (map === m && styleAcceptsLayers(m)) {
                 for (const t of templates) { try { removeFilledTiles(t); removeDotLayer(t); } catch (e) { LOG("detaching layers failed", e); } }
             }
@@ -5265,24 +5532,9 @@
         userPresets = await loadUserPresets();
         const saved = await storeGet([]);
         if (Array.isArray(saved) && saved.length) {
-            templates = saved.map((savedTemplate) => {
-                const template = {
-                    disabled: [], aspectLock: true,
-                    opacity: 0.7, visible: true, locked: false, collapsed: false, archived: false,
-                    ...savedTemplate,
-                    disabled: Array.isArray(savedTemplate.disabled) ? savedTemplate.disabled : []
-                };
-                template.gx = wrapHorizontal(Math.round(Number(template.gx) || 0));
-                if (Array.isArray(savedTemplate.colorUsage) && savedTemplate.colorUsageFor === colorUsageSignature(template)) {
-                    template._usage = savedTemplate.colorUsage
-                        .filter((u) => PALETTE_BY_INDEX[u?.index] && Number.isFinite(u.count) && u.count > 0)
-                        .map((u) => ({ index: u.index, count: Math.floor(u.count), name: PALETTE_BY_INDEX[u.index].name, rgb: PALETTE_BY_INDEX[u.index].rgb }));
-                    template._usageFor = savedTemplate.colorUsageFor;
-                }
-                return template;
-            });
-            nextId = Math.max(0, ...templates.map((t) => (Number.isFinite(Number(t.id)) ? Number(t.id) : 0))) + 1;
-            selectedId = (templates.find((t) => !t.archived) || templates[0]).id;
+            templates = normalizeTemplateList(saved).map(liveTemplate);
+            nextId = templates.reduce((max, t) => Math.max(max, t.id), 0) + 1;
+            if (templates.length) selectedId = (templates.find((t) => !t.archived) || templates[0]).id;
         }
 
         buildUI();
@@ -5328,7 +5580,9 @@
     async function bindMap(m) {
         const token = ++mapBindingToken;
         map = m;
-        guardHostSetStyle(m);
+        // The app's own style swaps fire style.load, which re-adds the layers;
+        // the guard only serves the legacy page's setStyle loop (audit OV-8).
+        if (!EMBEDDED) guardHostSetStyle(m);
         LOG("map found, waiting for style…");
         await whenStyleReady(m);
         if (token !== mapBindingToken) return;
@@ -5372,12 +5626,17 @@
         map.on("style.load", () => { if (map === m) scheduleReAddAllLayers(); });
     }
 
-    setupPaintFilter();
-
-    const startInit = () => init().catch((e) => LOG("init error", e));
+    const start = () => {
+        if (standDownOnSpa()) return;
+        setupPaintFilter(); // no-op when the document-start hook is in place
+        init().catch((e) => LOG("init error", e));
+    };
     if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", startInit);
+        // Userscript at document-start: wrap fetch before the page keeps a
+        // reference to it. standDownOnSpa() takes the hook out again.
+        setupPaintFilter();
+        document.addEventListener("DOMContentLoaded", start);
     } else {
-        startInit();
+        start();
     }
 })();
