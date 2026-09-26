@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "snowy-base-78d1",
+  "main": "src/index.js",
+  "compatibility_date": "2026-07-13",
+  "workers_dev": true,
+  "observability": {
+    "enabled": true
+  },
+  // The Turnstile SITE key is public (it ships in the challenge HTML), so it
+  // lives here where deploys can't wipe it. TURNSTILE_SECRET stays a secret
+  // (wrangler secret put TURNSTILE_SECRET) — secrets survive deploys.
+  "vars": {
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAD1aZ1eSh9jjZrGz"
+  },
+  "r2_buckets": [
+    {
+      "binding": "SHARES",
+      "bucket_name": "openplacetemplateoverlay"
+    }
+  ]
+}

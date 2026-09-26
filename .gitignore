@@ -2,3 +2,9 @@
 !.gitignore
 !README.md
 !openplace-Template-Overlay.user.js
+# The share service (Cloudflare Worker) is tracked; its local state is not.
+!share-service/
+!share-service/**
+share-service/.wrangler/
+share-service/node_modules/
+share-service/.dev.vars
