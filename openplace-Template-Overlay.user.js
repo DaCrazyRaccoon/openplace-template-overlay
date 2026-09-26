@@ -3,7 +3,7 @@
 // @namespace    https://github.com/DaCrazyRaccoon/
 // @description  Drag-and-drop image template overlays for openplace, with responsive large-image editing, palette dithering, and grid-aligned resizing.
 // @license      MPL-2.0
-// @version      1.12.1
+// @version      1.13.0
 // @updateURL    https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-overlay/main/openplace-Template-Overlay.user.js
 // @downloadURL  https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-overlay/main/openplace-Template-Overlay.user.js
 // @homepageURL  https://github.com/DaCrazyRaccoon/openplace-template-overlay
@@ -31,8 +31,9 @@
     const MAX_WORK_PIXELS = 16_000_000, MAX_WORK_DIM = 8192;
     const SCALE_ALGORITHMS = [["nearest","Nearest-neighbor (crisp)"],["low","Smooth — low quality"],["medium","Smooth — medium quality"],["high","Smooth — high quality"]];
 
-    const SCRIPT_VERSION = "1.12.1";
+    const SCRIPT_VERSION = "1.13.0";
     const CHANGELOG = [
+        { version: "1.13.0", changes: [["Changed", "In the openplace app, pixel coordinates are 0-based like the app's own pixel panel (the userscript keeps 1-based numbers)."], ["Changed", "The +, - and 1–9 template hotkeys only work while the Templates panel is open or the pointer is on it; otherwise the keys zoom the map."], ["Changed", "In the app (and without userscript storage), template images are saved in the browser's database instead of the small page storage, so large templates survive a reload. Existing saves move over automatically."], ["Fixed", "Much less memory: hidden, archived and long off-screen templates free their buffers, the tile cache is bounded, and the Difference-only image is only built while that mode is on."], ["Fixed", "Faster colour checks, colour counts and zoom; the editor reuses its preview for Download and Apply; a shared template renders once on import."], ["Fixed", "Templates sit below the app's pixel selection; the editor's \"Add as new template\" uses the selected pixel; the eyedropper ignores templates that are not drawn; overlapping renders can no longer fail."], ["Fixed", "Leaving the map hides the panel until you come back; logging out clears your unlocked colours."]] },
         { version: "1.12.1", changes: [["Changed", "Aseprite sprites larger than 8192 px per side or 16 M pixels are refused with the usual \"too large\" message: that is the limit every other import uses. Export such sprites as a PNG."], ["Changed", "An Aseprite file with more than 32 visible layers is imported as one flattened template."], ["Fixed", "Damaged or hostile Aseprite files can no longer freeze or crash the tab (palette, compressed data, cel, tileset and layer sizes are checked)."], ["Fixed", "A multi-layer Aseprite import that stops part-way says how many layers were added; the flattened image is only prepared when you choose it."], ["Fixed", "Backups, saved templates and share codes are checked field by field: bad sizes, positions, opacity or names are repaired or refused."], ["Fixed", "The userscript no longer starts on top of the new openplace frontend when that frontend is served at /beta."], ["Changed", "Update links point to the renamed repository (openplace-template-overlay)."]] },
         { version: "1.12.0", changes: [["Added", "Aseprite files (.ase / .aseprite) import like any image: Add image, drag and drop, and the editor. The first frame is used, composited like Aseprite (visible layers, opacity, blend modes, tilemaps)."], ["Added", "A multi-layer Aseprite file asks whether to add each layer as its own aligned template or one flattened template."], ["Fixed", "A theme or satellite switch on the page no longer sends the map into an endless style rebuild (page frozen, \"getStyle() is undefined\" and \"Style is not done loading\" errors) while templates are on the map: the overlay lifts its layers off the map for the page's style swap and puts them back afterwards."]] },
         { version: "1.11.3", changes: [["Added", "Settings: the missing-pixel limit for the color list's 📍 button is adjustable (1–1000, default 100)."], ["Changed", "📍 cycles through the color's missing pixels from the top-left in reading order; Shift+click steps back, Ctrl+click (or Alt/Cmd+click on macOS) restarts at the first."]] },
@@ -2919,6 +2920,9 @@
 
     function buildOverlay() {
         const container = map.getContainer();
+        overlayRoot?.remove();
+        handleEls = [];
+        overlayBoxVisible = overlayDownloadVisible = rulerVisible = false;
         overlayRoot = document.createElement("div");
         overlayRoot.className = "rtpl-overlay";
         Object.assign(overlayRoot.style, {
@@ -3007,7 +3011,8 @@
         }, { passive: false });
 
         attachPointerHandlers();
-        map.on("render", updateOverlay);
+        map.on("move", updateOverlay);
+        map.on("resize", updateOverlay);
     }
 
     const handleCursor = (id) => ({
@@ -3029,6 +3034,11 @@
 
     function updateOverlay() {
         if (!overlayRoot) return;
+        if (!map) {
+            overlayRoot.style.display = "none";
+            overlayBoxVisible = overlayDownloadVisible = rulerVisible = false;
+            return;
+        }
         const t = selected();
         const farAway = !!map && map.getZoom() < MIN_TEMPLATE_ZOOM;
         const showBox = !!t && !farAway && !t.locked && !t.archived;
@@ -3361,6 +3371,17 @@
         return id;
     }
 
+    // The app keeps this script alive on pages without a map: the panel and
+    // the toast step aside there and come back with the map (audit B-83).
+    function setOffMap(off) {
+        panel?.classList.toggle("rtpl-offmap", off);
+        if (off) {
+            pointerOnOverlayUi = false;
+            clearTimeout(toastTimer);
+            toastEl?.classList.remove("rtpl-toast-on");
+        }
+    }
+
     function hideToast(id) {
         if (id !== toastId) return;
         clearTimeout(toastTimer);
@@ -3390,7 +3411,7 @@
             { title: "Move the interface", text: "Drag the overlay by its header to place it anywhere on screen. When it is minimized, hold Ctrl while dragging the small button on desktop; on touch devices, touch-drag it. Both positions are saved automatically." },
             { title: "Position and lock templates", text: "Templates are unlocked while you position them. Drag them or use their handles to resize. Lock the template once it is aligned: locking prevents accidental edits and enables sharing, color counts, selected color mode, Difference only, and Easy Paint." },
             { title: "Share with a code", text: "Only locked templates can create a share code. Share the code with someone else; they choose Import code, enter it, review the larger preview, and import the same image at the same map location. Imported shared templates stay locked." },
-            { title: "Keyboard controls", text: "Use W, A, S, and D or the arrow keys to pan the map; hold two directions to move diagonally. Press 1 through 9 to teleport to the first through ninth active templates. Press - to lower, or + to raise, the selected template's opacity by 5%. These keys do not run while you are typing in a field or using the editor." },
+            { title: "Keyboard controls", text: "Use W, A, S, and D or the arrow keys to pan the map; hold two directions to move diagonally. While the Templates panel is open (or the pointer is on its button), press 1 through 9 to teleport to the first through ninth active templates, and - to lower or + to raise the selected template's opacity by 5%; otherwise these keys zoom the map. These keys do not run while you are typing in a field or using the editor." },
             { title: "Settings and painting help", text: "Settings contains display options, map scaling, Performance mode, and backup export/import. Easy Paint only paints matching pixels, while Difference only shows missing and incorrect pixels. Refresh the page after painting before relying on Easy Paint or Difference only results." }
         ];
         let step = 0;
@@ -3531,6 +3552,10 @@
             </div>
         `;
         document.body.appendChild(panel);
+        for (const el of [panel, fab]) {
+            el.addEventListener("pointerenter", () => { pointerOnOverlayUi = true; });
+            el.addEventListener("pointerleave", () => { pointerOnOverlayUi = false; });
+        }
         if (panelPosition) setFloatingPosition(panel, panelPosition);
         if (panelOpen) requestAnimationFrame(clampPanelIntoView);
         panelBody = panel.querySelector(".rtpl-list");
@@ -3556,15 +3581,16 @@
             // template pixels fall through to the one below.
             pageWin.__openplaceTemplateColorAt = async (gx, gy) => {
                 for (const t of templates) {
-                    if (!t.visible || t.archived || !(t.opacity > 0)) continue;
+                    if (!t.visible || t.archived || !(t.opacity > 0) || t._mode === "hidden") continue;
                     const lx = Math.floor(unwrapHorizontalNear(gx, t.gx + t.w / 2) - t.gx);
                     const ly = Math.floor(gy - t.gy);
                     if (lx < 0 || ly < 0 || lx >= t.w || ly >= t.h) continue;
                     try {
-                        const grid = await buildDotGrid(t);
-                        const i = (ly * grid.gw + lx) * 4;
-                        if ((grid.data[i + 3] ?? 0) < 128) continue;
-                        return [grid.data[i], grid.data[i + 1], grid.data[i + 2]];
+                        const grid = await buildGridCanvas(t);
+                        if (lx >= grid.width || ly >= grid.height) continue;
+                        const px = grid.getContext("2d", { willReadFrequently: true }).getImageData(lx, ly, 1, 1).data;
+                        if (px[3] < 128) continue;
+                        return [px[0], px[1], px[2]];
                     } catch (_) { /* grid unavailable — fall through */ }
                 }
                 return null;
@@ -3746,8 +3772,9 @@
 
     async function setErrorMode(on) {
         errorMode = on; saveSettings();
+        if (!on) for (const t of templates) if (t._analysis) t._analysis.errorCanvas = null;
         if (on) {
-            const pending = templates.filter((t) => templateCanBackgroundWork(t) && !t._analysis);
+            const pending = templates.filter((t) => templateCanBackgroundWork(t) && !t._analysis?.errorCanvas);
             for (let index = 0; index < pending.length; index++) {
                 setStatus(`Comparing template ${index + 1} of ${pending.length}…`, "progress", 0);
                 try { await analyzeTemplate(pending[index]); } catch (e) { WARN("analysis failed", e); }
@@ -3930,8 +3957,16 @@
     const keyboardPanCodes = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"]);
     let keyboardPanFrame = 0, keyboardPanAt = 0;
 
+    // The template hotkeys (+, -, 1–9) act only while the Templates panel is
+    // open or the pointer is on it or on the templates button: otherwise the
+    // keys belong to the map (keyboard zoom) — audit B-78.
+    let pointerOnOverlayUi = false;
+    const panelShown = () => !!panel && !panel.classList.contains("rtpl-hidden") && !panel.classList.contains("rtpl-offmap");
+    const templateHotkeysActive = () => pointerOnOverlayUi || panelShown();
+    const overlayModalOpen = () => [...document.querySelectorAll(".rtpl-share-dialog, .rtpl-walk-root")].some((el) => el.style.display !== "none");
+
     function keyboardPanBlocked() {
-        if (!map || (editor && !editor.classList.contains("rtpl-hidden"))) return true;
+        if (!map || (editor && !editor.classList.contains("rtpl-hidden")) || overlayModalOpen()) return true;
         const el = document.activeElement;
         return !!(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable));
     }
@@ -3973,14 +4008,14 @@
                 // Without a selected template the keys belong to the map
                 // (keyboard zoom) — audit BUG-57.
                 const current = selected();
-                if (!current || current.archived) return;
+                if (!current || current.archived || !templateHotkeysActive()) return;
                 e.preventDefault();
                 e.stopPropagation();
                 adjustSelectedOpacity(["Minus", "NumpadSubtract"].includes(e.code) ? -0.05 : 0.05);
                 return;
             }
             const hotkey = /^Digit([1-9])$/.exec(e.code) || /^Numpad([1-9])$/.exec(e.code);
-            if (hotkey) {
+            if (hotkey && templateHotkeysActive()) {
                 const t = templates.filter((template) => !template.archived)[Number(hotkey[1]) - 1];
                 if (!t) return;
                 e.preventDefault();
@@ -4035,7 +4070,11 @@
     // tick.
     const TILE_FETCH_CONCURRENCY = 6;
     const TILE_FETCH_TTL_MS = 5000;
-    const tileBitmapCache = new Map();
+    // Each entry is a decoded 1000×1000 tile (4 MB): expired entries go on
+    // every request, at most 32 stay, and evicted bitmaps are closed as soon
+    // as no composite uses them (audit P-8).
+    const TILE_CACHE_MAX = 32;
+    const tileBitmapCache = new Map(); // url → { at, promise, users, evicted }
     let tileFetchActive = 0;
     const tileFetchQueue = [];
     function pumpTileFetches() {
@@ -4045,25 +4084,41 @@
             job().then(resolve, () => resolve(null)).finally(() => { tileFetchActive--; pumpTileFetches(); });
         }
     }
-    function fetchTileBitmap(url) {
+    const closeTileEntry = (entry) => { entry.promise.then((bitmap) => { try { bitmap?.close?.(); } catch (_) {} }); };
+    function evictTileEntry(url, entry) {
+        tileBitmapCache.delete(url);
+        entry.evicted = true;
+        if (!entry.users) closeTileEntry(entry);
+    }
+    /** A cached (or new) tile download; pair every call with releaseTileBitmap(). */
+    function acquireTileBitmap(url) {
         const now = Date.now();
-        const hit = tileBitmapCache.get(url);
-        if (hit && now - hit.at < TILE_FETCH_TTL_MS) return hit.promise;
-        const promise = new Promise((resolve) => {
-            tileFetchQueue.push({
-                resolve,
-                job: async () => {
-                    const res = await fetch(url, { credentials: "include", cache: "no-cache" });
-                    return res.ok ? await createImageBitmap(await res.blob()) : null;
-                }
+        for (const [key, entry] of tileBitmapCache) if (now - entry.at >= TILE_FETCH_TTL_MS) evictTileEntry(key, entry);
+        let entry = tileBitmapCache.get(url);
+        if (!entry) {
+            const promise = new Promise((resolve) => {
+                tileFetchQueue.push({
+                    resolve,
+                    job: async () => {
+                        const res = await fetch(url, { credentials: "include", cache: "no-cache" });
+                        return res.ok ? await createImageBitmap(await res.blob()) : null;
+                    }
+                });
+                pumpTileFetches();
             });
-            pumpTileFetches();
-        });
-        tileBitmapCache.set(url, { at: now, promise });
-        if (tileBitmapCache.size > 256) {
-            for (const [key, entry] of tileBitmapCache) if (now - entry.at >= TILE_FETCH_TTL_MS) tileBitmapCache.delete(key);
+            entry = { at: now, promise, users: 0, evicted: false };
+            tileBitmapCache.set(url, entry);
+            while (tileBitmapCache.size > TILE_CACHE_MAX) {
+                const [oldest, old] = tileBitmapCache.entries().next().value;
+                evictTileEntry(oldest, old);
+            }
         }
-        return promise;
+        entry.users++;
+        return entry;
+    }
+    function releaseTileBitmap(entry) {
+        entry.users--;
+        if (entry.evicted && !entry.users) closeTileEntry(entry);
     }
 
     async function compositeRegion(gx, gy, w, h) {
@@ -4082,15 +4137,15 @@
             for (let tx = tx0; tx <= tx1; tx++) {
                 const wx = ((tx % TILE_COUNT) + TILE_COUNT) % TILE_COUNT;
                 const wy = ((ty % TILE_COUNT) + TILE_COUNT) % TILE_COUNT;
-                wanted.push({ tx, ty, url: `${base}/files/s0/tiles/${wx}/${wy}.png` });
+                wanted.push({ tx, ty, url: `${base}/files/${SEASON}/tiles/${wx}/${wy}.png` });
             }
         }
-        const bitmaps = await Promise.all(wanted.map((tile) => fetchTileBitmap(tile.url)));
-
-        for (let k = 0; k < wanted.length; k++) {
-            const { tx, ty } = wanted[k];
-            const bmp = bitmaps[k];
-            {
+        const entries = wanted.map((tile) => acquireTileBitmap(tile.url));
+        try {
+            const bitmaps = await Promise.all(entries.map((entry) => entry.promise));
+            for (let k = 0; k < wanted.length; k++) {
+                const { tx, ty } = wanted[k];
+                const bmp = bitmaps[k];
                 if (!bmp) continue;
                 const tileLeft = tx * TILE_SIZE, tileTop = ty * TILE_SIZE;
                 const ix0 = Math.max(gx, tileLeft), iy0 = Math.max(gy, tileTop);
@@ -4099,6 +4154,8 @@
                 if (sw <= 0 || sh <= 0) continue;
                 octx.drawImage(bmp, ix0 - tileLeft, iy0 - tileTop, sw, sh, ix0 - gx, iy0 - gy, sw, sh);
             }
+        } finally {
+            for (const entry of entries) releaseTileBitmap(entry);
         }
         return { canvas: out, ctx: octx };
     }
@@ -4303,7 +4360,7 @@
                 t._workVersion = (t._workVersion || 0) + 1;
                 if (!t.visible) {
                     queuedColorUsage.delete(t);
-                    t._analysis = null;
+                    releaseTemplateMemory(t);
                 }
                 await queueTemplateRender(t);
                 if (t.visible) {
@@ -4723,7 +4780,7 @@
         .rtpl-panel{position:fixed;left:12px;bottom:64px;z-index:9999;width:300px;max-height:75vh;overflow:auto;
             background:#1b1f24;color:#e6e6e6;border:1px solid #333;border-radius:10px;
             font:13px system-ui,sans-serif;box-shadow:0 6px 24px rgba(0,0,0,.45)}
-        .rtpl-panel.rtpl-hidden{display:none}
+        .rtpl-panel.rtpl-hidden,.rtpl-panel.rtpl-offmap{display:none}
         .rtpl-head{display:flex;justify-content:space-between;align-items:center;padding:10px 12px;
             background:#22272e;border-bottom:1px solid #333;font-weight:600;border-radius:10px 10px 0 0;position:sticky;top:0}
         .rtpl-head-actions{display:flex;align-items:center;gap:9px}.rtpl-help{width:19px;height:19px;padding:0;border:1px solid #526171;border-radius:50%;background:transparent;color:#cbd6e2;cursor:pointer;font-size:12px;line-height:17px}.rtpl-x{background:none;border:none;color:#aaa;cursor:pointer;font-size:14px}
@@ -5044,6 +5101,9 @@
             return cv;
         }
 
+        // The kernel as flat typed arrays: no destructuring per pixel (audit P-35).
+        const kx = Int8Array.from(kernel.k, (k) => k[0]), ky = Int8Array.from(kernel.k, (k) => k[1]);
+        const kf = Float32Array.from(kernel.k, (k) => k[2] / kernel.div);
         const rf = new Float32Array(w * h), gf = new Float32Array(w * h), bf = new Float32Array(w * h);
         for (let p = 0; p < w * h; p++) { rf[p] = d[p * 4]; gf[p] = d[p * 4 + 1]; bf[p] = d[p * 4 + 2]; }
         for (let y = 0; y < h; y++) {
@@ -5055,13 +5115,12 @@
                 const c = closestInSet(rf[p], gf[p], bf[p], set);
                 const er = (rf[p] - c.rgb[0]) * s, eg = (gf[p] - c.rgb[1]) * s, eb = (bf[p] - c.rgb[2]) * s;
                 d[i] = c.rgb[0]; d[i + 1] = c.rgb[1]; d[i + 2] = c.rgb[2]; d[i + 3] = 255;
-                for (const [dx, dy, wt] of kernel.k) {
-                    const sx = ltr ? dx : -dx;
-                    const nx = x + sx, ny = y + dy;
+                for (let j = 0; j < kf.length; j++) {
+                    const nx = x + (ltr ? kx[j] : -kx[j]), ny = y + ky[j];
                     if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
                     const np = ny * w + nx;
                     if (d[np * 4 + 3] <= 128) continue;
-                    const f = wt / kernel.div;
+                    const f = kf[j];
                     rf[np] += er * f; gf[np] += eg * f; bf[np] += eb * f;
                 }
             }
@@ -5358,10 +5417,17 @@
         }
     }
 
+    /** The inputs of the dithered result: equal keys mean the preview can be reused. */
+    function editorResultKey() {
+        return [editor.querySelector(".rtpl-ed-algo").value, editor.querySelector(".rtpl-ed-str").value, [...editorColorSet].sort((a, b) => a - b).join(","), editorState.w, editorState.h, gEditorScaleAlgorithm].join("|");
+    }
+    function ensureEditorResult() {
+        if (!editorState.result || editorState.resultKey !== editorResultKey()) redrawEditor();
+        return editorState.result;
+    }
+
     function editorDownload() {
-        if (!editorState) return;
-        redrawEditor();
-        if (!editorState.result) return;
+        if (!editorState || !ensureEditorResult()) return;
         const a = document.createElement("a");
         a.href = editorState.result.toDataURL("image/png");
         a.download = `${editorState.name || "template"}_${editorState.w}x${editorState.h}.png`;
@@ -5372,7 +5438,8 @@
         if (!editor) buildEditor();
         editor.classList.remove("rtpl-hidden");
 
-        fetchUserColors().then(() => { if (editorState) redrawEditor(); }).catch(() => {});
+        // In the app the profile arrives through "openplace:me" (audit P-57).
+        if (!EMBEDDED) fetchUserColors().then(() => { if (editorState) redrawEditor(); }).catch(() => {});
     }
     function closeEditor() {
         if (document.fullscreenElement) document.exitFullscreen?.();
@@ -5628,6 +5695,7 @@
         if (!set.length) { editor.querySelector(".rtpl-ed-after-info").textContent = "no colors"; return; }
         const out = ditherTo(editorState.srcImg, editorState.w, editorState.h, set, algo, strength, gEditorScaleAlgorithm);
         editorState.result = out;
+        editorState.resultKey = editorResultKey();
         const ac = editor.querySelector(".rtpl-ed-after");
         ac.width = editorState.w; ac.height = editorState.h;
         ac.getContext("2d").drawImage(out, 0, 0);
@@ -5636,9 +5704,7 @@
     }
 
     async function editorApply(replace) {
-        if (!editorState) return;
-        redrawEditor();
-        if (!editorState.result) return;
+        if (!editorState || !ensureEditorResult()) return;
         const dataUrl = editorState.result.toDataURL("image/png");
         if (replace && editorState.templateId != null) {
             const t = getTpl(editorState.templateId);
@@ -5656,7 +5722,8 @@
                 renderPanel(); updateOverlay(); storeSet();
             }
         } else {
-            await addTemplateFromDataUrl(dataUrl, `${editorState.name} (dithered)`, null);
+            const placement = lastPixel ? [gpxToLng(lastPixel.gx), gpyToLat(lastPixel.gy)] : null;
+            await addTemplateFromDataUrl(dataUrl, `${editorState.name} (dithered)`, placement);
         }
         closeEditor();
     }
@@ -5805,7 +5872,7 @@
             pageWin.addEventListener("openplace:map", (e) => {
                 const next = e.detail;
                 if (next && next !== map) void bindMap(next);
-                else if (!next) map = null;
+                else if (!next) { map = null; setOffMap(true); }
             });
         } else {
             watchLiveChargeStatus();
@@ -5813,7 +5880,7 @@
             setInterval(updateAccountBar, 1000);
         }
 
-        setInterval(autoAnalyzeTick, AUTO_INTERVAL);
+        setInterval(() => { autoAnalyzeTick(); releaseIdleTemplates(); }, AUTO_INTERVAL);
 
         await bindMap(first);
     }
@@ -5831,6 +5898,7 @@
         if (token !== mapBindingToken) return;
         LOG("map ready");
         setStatus("");
+        setOffMap(false);
 
         buildOverlay();
         attachPickHandler();
