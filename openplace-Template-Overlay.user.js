@@ -4220,7 +4220,7 @@
      */
     function stepMissingForColor(t, colorIndex, dir) {
         const a = t._analysis;
-        if (!a || !map) return null;
+        if (!a) return null;
         const { target, correct, gx, gy, w } = a;
         // remaining <= limit is enforced by the button state; the check here
         // only guards against a stale row acting on a fresher, larger analysis.
@@ -5624,6 +5624,34 @@
         });
 
         map.on("style.load", () => { if (map === m) scheduleReAddAllLayers(); });
+    }
+
+    // Test hook (audit T-34): with window.__OPENPLACE_TEMPLATE_TEST__ = true
+    // set before the file loads, the pure helpers are exposed and the script
+    // stops here — no UI, no fetch hook, no listeners, no timers.
+    if (TEST_MODE) {
+        pageWin.__OPENPLACE_TEMPLATE_TEST_API__ = Object.freeze({
+            version: SCRIPT_VERSION, embedded: EMBEDDED, TILE_SIZE, TILE_COUNT, WORLD_PIXELS, MAX_WORK_DIM, MAX_WORK_PIXELS, PALETTE,
+            gpToTilePixel, parseCoords, coordString, lngToGpx, latToGpy, gpxToLng, gpyToLat,
+            wrapHorizontal, unwrapHorizontalNear, safeWorkingSize, clamp, closestInSet, escapeHtml, cleanText,
+            normalizeTemplateRecord, normalizeTemplateList, sanitizeSettings, sanitizePresets,
+            encodeSharePayload, readShareCode, normalizeSharePayload, shareIdentityOf,
+            decodeAseprite, inflateZlib, stepMissingForColor, filterPaintBody,
+            /** Replace the template list (for filterPaintBody). */
+            setTemplates(list) { templates = list; },
+            /** Render the cards of `list` into a detached .rtpl-panel host and return the host. */
+            renderCards(list) {
+                templates = list;
+                const host = document.createElement("div");
+                host.className = "rtpl-panel";
+                panelBody = document.createElement("div");
+                panelBody.className = "rtpl-list";
+                host.appendChild(panelBody);
+                renderPanel();
+                return host;
+            }
+        });
+        return;
     }
 
     const start = () => {
