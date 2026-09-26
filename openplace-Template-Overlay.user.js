@@ -413,6 +413,11 @@
         } catch (e) { return null; }
     }
     let lastStorageWarning = 0;
+    function storageFullWarning() {
+        if (Date.now() - lastStorageWarning <= 30_000) return;
+        lastStorageWarning = Date.now();
+        try { showToast("Could not save your templates: the browser storage is full. Export a backup and remove or shrink some templates.", "error", 8000); } catch (_) {}
+    }
     /** Returns true when the value was stored. A failure (quota) is shown to the player (audit BUG-51). */
     async function rawSet(key, value) {
         try {
@@ -421,24 +426,146 @@
             return true;
         } catch (e) {
             WARN("save failed (storage may be full)", e);
-            if (Date.now() - lastStorageWarning > 30_000) {
-                lastStorageWarning = Date.now();
-                try { showToast("Could not save your templates: the browser storage is full. Export a backup and remove or shrink some templates.", "error", 8000); } catch (_) {}
-            }
+            storageFullWarning();
             return false;
         }
     }
 
-    async function storeGet(def) {
-        try {
-            const v = await rawGet(STORE_KEY);
-            return v ? JSON.parse(v) : def;
-        } catch (e) { WARN("load failed", e); return def; }
+    // ---- Template storage (audit P-9) --------------------------------------
+    // With GM storage (userscript managers) everything stays there, as before.
+    // Elsewhere (the app's embedded copy) each template image is one record in
+    // IndexedDB and localStorage keeps only the small metadata list
+    // (STORE_KEY_V2), so large templates no longer fill the page's ~5 MB
+    // localStorage quota. The old format (STORE_KEY, images inline) moves over
+    // on the first load; without IndexedDB it stays in use.
+    const STORE_KEY_V2 = "rtpl_templates_v2";
+    const IMAGE_DB_NAME = "rtpl-template-images";
+    const IMAGE_STORE = "images";
+    let storageMode = hasGM ? "gm" : "inline"; // "gm" | "idb" | "inline" | "blocked"
+    let imageDb = null;
+    const storedImages = new Map(); // template id → data URL held by IndexedDB
+    let saveChain = Promise.resolve();
+    let savesFrozen = false;
+
+    function openImageDb(timeoutMs = 4000) {
+        return new Promise((resolve) => {
+            let settled = false;
+            const finish = (db) => {
+                if (settled) { try { db?.close(); } catch (_) {} return; }
+                settled = true;
+                clearTimeout(timer);
+                resolve(db);
+            };
+            const timer = setTimeout(() => finish(null), timeoutMs);
+            try {
+                const idb = pageWin.indexedDB;
+                if (!idb) { finish(null); return; }
+                const request = idb.open(IMAGE_DB_NAME, 1);
+                request.onupgradeneeded = () => {
+                    if (!request.result.objectStoreNames.contains(IMAGE_STORE)) request.result.createObjectStore(IMAGE_STORE);
+                };
+                request.onsuccess = () => finish(request.result);
+                request.onerror = () => finish(null);
+                request.onblocked = () => finish(null);
+            } catch (_) { finish(null); }
+        });
     }
+    /** Runs fn(store) in one transaction; resolves when it commits. */
+    function imageTransaction(mode, fn) {
+        return new Promise((resolve, reject) => {
+            const tx = imageDb.transaction(IMAGE_STORE, mode);
+            fn(tx.objectStore(IMAGE_STORE));
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error || new Error("IndexedDB write failed"));
+            tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted"));
+        });
+    }
+    async function readStoredImages() {
+        const images = new Map();
+        await imageTransaction("readonly", (store) => {
+            const cursor = store.openCursor();
+            cursor.onsuccess = () => {
+                const c = cursor.result;
+                if (!c) return;
+                if (typeof c.value === "string" && Number.isInteger(c.key)) images.set(c.key, c.value);
+                c.continue();
+            };
+        });
+        return images;
+    }
+    const parseStored = (text) => { try { const v = text ? JSON.parse(text) : null; return Array.isArray(v) ? v : null; } catch (_) { return null; } };
+    const metadataOf = (t) => { const meta = serialize(t); delete meta.dataUrl; return meta; };
+
+    /** Write the template list: changed images, then the metadata, then drop old images. */
+    async function writeTemplates(list) {
+        if (storageMode === "blocked") return false;
+        if (storageMode !== "idb") return rawSet(STORE_KEY, JSON.stringify(list.map(serialize)));
+        try {
+            const ids = new Set(list.map((t) => t.id));
+            const changed = list.filter((t) => storedImages.get(t.id) !== t.dataUrl);
+            if (changed.length) await imageTransaction("readwrite", (store) => { for (const t of changed) store.put(t.dataUrl, t.id); });
+            for (const t of changed) storedImages.set(t.id, t.dataUrl);
+            if (!await rawSet(STORE_KEY_V2, JSON.stringify(list.map(metadataOf)))) return false;
+            const stale = [...storedImages.keys()].filter((id) => !ids.has(id));
+            if (stale.length) {
+                await imageTransaction("readwrite", (store) => { for (const id of stale) store.delete(id); });
+                for (const id of stale) storedImages.delete(id);
+            }
+            return true;
+        } catch (e) {
+            WARN("saving template images failed", e);
+            storageFullWarning();
+            return false;
+        }
+    }
+
+    /** Load the saved templates (normalised) and pick the storage mode; migrates old saves. */
+    async function loadTemplates() {
+        if (storageMode === "gm") return normalizeTemplateList(parseStored(await rawGet(STORE_KEY))).map(liveTemplate);
+        const legacy = parseStored(await rawGet(STORE_KEY));
+        const meta = parseStored(await rawGet(STORE_KEY_V2));
+        imageDb = await openImageDb();
+        const unavailable = () => {
+            if (legacy || !meta?.length) { storageMode = "inline"; return normalizeTemplateList(legacy).map(liveTemplate); }
+            // The templates live in IndexedDB, which this session cannot read: leave them untouched.
+            storageMode = "blocked";
+            setTimeout(() => showToast("Your templates are saved in this browser's database, which is not available right now (private window or blocked storage). Changes are not saved in this session.", "error", 10000), 0);
+            return [];
+        };
+        if (!imageDb) return unavailable();
+        try {
+            for (const [id, image] of await readStoredImages()) storedImages.set(id, image);
+        } catch (e) {
+            WARN("reading template images failed", e);
+            imageDb = null;
+            return unavailable();
+        }
+        storageMode = "idb";
+        if (legacy) {
+            // Saves by an older copy (images inline): they are the newest data. Move them over.
+            const list = normalizeTemplateList(legacy).map(liveTemplate);
+            if (await writeTemplates(list)) {
+                try { localStorage.removeItem(STORE_KEY); } catch (_) {}
+                LOG(`moved ${list.length} saved template(s) to IndexedDB`);
+            } else {
+                storageMode = "inline";
+            }
+            return list;
+        }
+        const records = (meta || []).map((m) => (m && typeof m === "object" ? { ...m, dataUrl: storedImages.get(m.id) } : m));
+        const list = normalizeTemplateList(records).map(liveTemplate);
+        const missing = (meta || []).length - list.length;
+        if (missing > 0) setTimeout(() => showToast(`${missing} saved template${missing === 1 ? "" : "s"} could not be loaded (image missing from the browser's database).`, "error", 8000), 0);
+        return list;
+    }
+
     let saveTimer = null;
     function storeSet() {
         clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => rawSet(STORE_KEY, JSON.stringify(templates.map(serialize))), 400);
+        saveTimer = setTimeout(() => {
+            if (savesFrozen) return;
+            saveChain = saveChain.then(() => writeTemplates(templates)).catch((e) => WARN("save failed", e));
+        }, 400);
     }
 
     const settingsSnapshot = () => ({ errorMode, gOutlineMode, gShrink, gEasyPaint, gHideCompleted, dlOutline, gPanStep, gTeleportCap, gColorSort, gMapScaleAlgorithm, gEditorScaleAlgorithm, gSelectedColorMode, selectedPaintColor, archiveExpanded, panelPosition, fabPosition, panelOpen, performanceMode, walkthroughSeen, lastSeenVersion, uiTheme });
@@ -636,10 +763,13 @@
         const skippedNote = skipped ? ` ${skipped} damaged entr${skipped === 1 ? "y is" : "ies are"} skipped.` : "";
         if (!confirm(`Restore ${templatesBackup.length} template${templatesBackup.length === 1 ? "" : "s"}?${skippedNote} This replaces your current templates, presets, and settings.`)) { showToast("Backup import cancelled.", "info"); return; }
         clearTimeout(saveTimer);
-        const stored = await rawSet(STORE_KEY, JSON.stringify(templatesBackup));
+        savesFrozen = true; // no pending save may overwrite the restored list before the reload
+        await saveChain;
+        const stored = await writeTemplates(templatesBackup.map(liveTemplate));
         const storedPresets = await rawSet(PRESETS_KEY, JSON.stringify(sanitizePresets(backup.presets)));
         const storedSettings = await rawSet(SETTINGS_KEY, JSON.stringify(sanitizeSettings(backup.settings)));
         if (!stored || !storedPresets || !storedSettings) {
+            savesFrozen = false;
             throw new Error("The backup could not be stored: the browser storage is full. Remove some templates and try again.");
         }
         showToast("Backup restored. Reloading…", "success", 1200);
@@ -5549,11 +5679,10 @@
 
         await loadSettings();
         userPresets = await loadUserPresets();
-        const saved = await storeGet([]);
-        if (Array.isArray(saved) && saved.length) {
-            templates = normalizeTemplateList(saved).map(liveTemplate);
+        templates = await loadTemplates();
+        if (templates.length) {
             nextId = templates.reduce((max, t) => Math.max(max, t.id), 0) + 1;
-            if (templates.length) selectedId = (templates.find((t) => !t.archived) || templates[0]).id;
+            selectedId = (templates.find((t) => !t.archived) || templates[0]).id;
         }
 
         buildUI();
