@@ -909,38 +909,70 @@
         return t._imgPromise;
     }
 
+    /** Keep only edge pixels: an opaque pixel stays when one of its 8
+     *  neighbours is off the image or transparent — or, in "all" mode, has
+     *  another colour. No allocation per pixel (audit P-36). */
     function applyOutline(d, w, h, mode) {
         const snap = new Uint8ClampedArray(d);
-        const op = (i) => snap[i + 3] > 128;
-        const W = w * 4;
+        const W = w * 4, all = mode === "all";
+        const differs = (i, j) => snap[j + 3] <= 128
+            || (all && (snap[j] !== snap[i] || snap[j + 1] !== snap[i + 1] || snap[j + 2] !== snap[i + 2]));
         for (let y = 0; y < h; y++) {
+            const inner = y > 0 && y < h - 1;
             for (let x = 0; x < w; x++) {
                 const i = (y * w + x) * 4;
-                if (!op(i)) continue;
-                let edge = false;
-                const l = x > 0, r = x < w - 1, u = y > 0, dn = y < h - 1;
-
-                const nb = [
-                    l ? i - 4 : -1,
-                    r ? i + 4 : -1,
-                    u ? i - W : -1,
-                    dn ? i + W : -1,
-                    (l && u) ? i - W - 4 : -1,
-                    (r && u) ? i - W + 4 : -1,
-                    (l && dn) ? i + W - 4 : -1,
-                    (r && dn) ? i + W + 4 : -1
-                ];
-                for (const j of nb) {
-                    if (j < 0) { edge = true; break; }
-                    if (!op(j)) { edge = true; break; }
-                    if (mode === "all" &&
-                        (snap[j] !== snap[i] || snap[j + 1] !== snap[i + 1] || snap[j + 2] !== snap[i + 2])) {
-                        edge = true; break;
-                    }
-                }
+                if (snap[i + 3] <= 128) continue;
+                // A missing neighbour (image border) always makes an edge.
+                const edge = !inner || x === 0 || x === w - 1
+                    || differs(i, i - 4) || differs(i, i + 4) || differs(i, i - W) || differs(i, i + W)
+                    || differs(i, i - W - 4) || differs(i, i - W + 4) || differs(i, i + W - 4) || differs(i, i + W + 4);
                 if (!edge) d[i + 3] = 0;
             }
         }
+    }
+
+    // ---- Palette quantisation (audit P-31, P-32, P-33) ---------------------
+    // One palette-index pass per (image, size, sampling) feeds the grid, the
+    // colour counts and the analysis target. Exact palette colours (all
+    // painted tiles, most pixel art) skip the 63-colour search.
+    const PALETTE_BY_RGB = new Map(PALETTE.map((c) => [(c.rgb[0] << 16) | (c.rgb[1] << 8) | c.rgb[2], c.index]));
+    const MEMO_LIMIT = 65_536;
+    function paletteIndexOf(r, g, b, memo) {
+        const key = (r << 16) | (g << 8) | b;
+        const exact = PALETTE_BY_RGB.get(key);
+        if (exact !== undefined) return exact;
+        let index = memo.get(key);
+        if (index === undefined) {
+            index = closestInSet(r, g, b, PALETTE)?.index ?? -1;
+            if (memo.size < MEMO_LIMIT) memo.set(key, index);
+        }
+        return index;
+    }
+    const quantSignature = (t) => `${gMapScaleAlgorithm}|${t.w}x${t.h}|${t.naturalW}x${t.naturalH}`;
+    /** Palette index of every template pixel at the template size (-1 = transparent). */
+    async function quantizedIndices(t) {
+        if (t._quant?.sig === quantSignature(t)) return t._quant;
+        const img = await ensureImg(t);
+        const sig = quantSignature(t);
+        if (t._quant?.sig === sig) return t._quant;
+        const w = t.w, h = t.h, n = w * h;
+        const d = scaledImageData(img, t.naturalW, t.naturalH, w, h, gMapScaleAlgorithm);
+        const indices = new Int16Array(n);
+        const memo = new Map();
+        for (let p = 0, i = 0; p < n; p++, i += 4) indices[p] = d[i + 3] <= 128 ? -1 : paletteIndexOf(d[i], d[i + 1], d[i + 2], memo);
+        t._quant = { sig, indices, w, h };
+        return t._quant;
+    }
+    /** The quantised pixels without the template's disabled colours (shared array when none are disabled). */
+    function targetIndices(t, quant) {
+        const disabled = t.disabled || [];
+        if (!disabled.length) return quant.indices;
+        const key = disabled.join(",");
+        if (t._targetCache?.indices === quant.indices && t._targetCache.key === key) return t._targetCache.target;
+        const off = new Set(disabled), target = Int16Array.from(quant.indices);
+        for (let p = 0; p < target.length; p++) if (target[p] >= 0 && off.has(target[p])) target[p] = -1;
+        t._targetCache = { indices: quant.indices, key, target };
+        return target;
     }
 
     const ERR_YELLOW = [255, 224, 0];
@@ -949,44 +981,30 @@
     async function analyzeTemplate(t) {
         if (!templateCanBackgroundWork(t)) return null;
         const workVersion = t._workVersion || 0;
-        const img = await ensureImg(t);
-        if (!templateCanBackgroundWork(t) || workVersion !== (t._workVersion || 0)) return null;
+        const quant = await quantizedIndices(t);
+        if (!templateCanBackgroundWork(t) || workVersion !== (t._workVersion || 0) || quant.w !== t.w || quant.h !== t.h) return null;
+        const target = targetIndices(t, quant);
+        const n = target.length;
+        const gx = t.gx, gy = t.gy, w = t.w, h = t.h;
 
-        // The scale + nearest-palette pass is the expensive part (up to
-        // 6 M pixels × 64 colours): keep it per template until the image,
-        // size, algorithm or disabled colours change (audit P14).
-        const n = t.w * t.h;
-        const targetSig = `${gridSignature(t)}|${t.naturalW}x${t.naturalH}|${workVersion}|${t.dataUrl ? t.dataUrl.length : 0}`;
-        let target;
-        if (t._targetCache && t._targetCache.sig === targetSig && t._targetCache.target.length === n) {
-            target = t._targetCache.target;
-        } else {
-            const td = scaledImageData(img, t.naturalW, t.naturalH, t.w, t.h, gMapScaleAlgorithm);
-            const set = PALETTE;
-            const ds = new Set(t.disabled || []);
-            target = new Int16Array(n).fill(-1);
-            for (let p = 0; p < n; p++) {
-                const i = p * 4;
-                if (td[i + 3] <= 128) continue;
-                const c = closestInSet(td[i], td[i + 1], td[i + 2], set);
-                if (!c || ds.has(c.index)) continue;
-                target[p] = c.index;
-            }
-            t._targetCache = { sig: targetSig, target };
+        const { canvas: composite, ctx } = await compositeRegion(gx, gy, w, h);
+        if (!templateCanBackgroundWork(t) || workVersion !== (t._workVersion || 0) || gx !== t.gx || gy !== t.gy) return null;
+        const pd = ctx.getImageData(0, 0, w, h).data;
+        composite.width = 0; composite.height = 0; // free the backing store now
+
+        // The yellow/red difference image is only needed for Difference only (audit P-7).
+        let err = null, ectx = null, eImg = null, ed = null;
+        if (errorMode) {
+            err = document.createElement("canvas");
+            err.width = w; err.height = h;
+            ectx = err.getContext("2d");
+            eImg = ectx.createImageData(w, h);
+            ed = eImg.data;
         }
-
-        const { ctx } = await compositeRegion(t.gx, t.gy, t.w, t.h);
-        if (!templateCanBackgroundWork(t) || workVersion !== (t._workVersion || 0)) return null;
-        const pd = ctx.getImageData(0, 0, t.w, t.h).data;
-
-        const err = document.createElement("canvas");
-        err.width = t.w; err.height = t.h;
-        const ectx = err.getContext("2d");
-        const eImg = ectx.createImageData(t.w, t.h);
-        const ed = eImg.data;
 
         const perColor = new Map();
         const correctMask = new Uint8Array(n);
+        const memo = new Map();
         let correct = 0, missing = 0, wrong = 0;
 
         for (let p = 0; p < n; p++) {
@@ -1000,20 +1018,19 @@
             let col;
             if (pd[i + 3] <= 128) {
                 missing++; col = ERR_YELLOW;
+            } else if (paletteIndexOf(pd[i], pd[i + 1], pd[i + 2], memo) === ti) {
+                correct++; pc.correct++; correctMask[p] = 1; continue;
             } else {
-                const painted = closestInSet(pd[i], pd[i + 1], pd[i + 2], PALETTE);
-                if (painted && painted.index === ti) { correct++; pc.correct++; correctMask[p] = 1; continue; }
-                else { wrong++; col = ERR_RED; }
+                wrong++; col = ERR_RED;
             }
-            ed[i] = col[0]; ed[i + 1] = col[1]; ed[i + 2] = col[2]; ed[i + 3] = 255;
+            if (ed) { ed[i] = col[0]; ed[i + 1] = col[1]; ed[i + 2] = col[2]; ed[i + 3] = 255; }
         }
-        ectx.putImageData(eImg, 0, 0);
+        if (ectx) ectx.putImageData(eImg, 0, 0);
 
         const total = correct + missing + wrong;
         t._analysis = {
             perColor, totals: { correct, missing, wrong, total }, errorCanvas: err, when: Date.now(),
-
-            target, correct: correctMask, gx: t.gx, gy: t.gy, w: t.w, h: t.h
+            target, correct: correctMask, gx, gy, w, h
         };
         return t._analysis;
     }
@@ -1028,19 +1045,15 @@
         if (t._usageTask?.sig === sig) return t._usageTask.promise;
         const workVersion = t._workVersion || 0;
         const task = (async () => {
-            const img = await ensureImg(t);
-            if (!templateCanBackgroundWork(t) || workVersion !== (t._workVersion || 0)) return cached();
-            const d = scaledImageData(img, t.naturalW, t.naturalH, t.w, t.h, gMapScaleAlgorithm);
-            if (!templateCanBackgroundWork(t) || workVersion !== (t._workVersion || 0)) return cached();
-            const counts = new Map();
-            for (let i = 0; i < d.length; i += 4) {
-                if (d[i + 3] <= 128) continue;
-                const c = closestInSet(d[i], d[i + 1], d[i + 2], PALETTE);
-                if (c) counts.set(c.index, (counts.get(c.index) || 0) + 1);
+            const quant = await quantizedIndices(t);
+            if (!templateCanBackgroundWork(t) || workVersion !== (t._workVersion || 0) || colorUsageSignature(t) !== sig) return cached();
+            const counts = new Int32Array(64);
+            for (const index of quant.indices) if (index >= 0) counts[index]++;
+            const usage = [];
+            for (let index = 0; index < counts.length; index++) {
+                if (counts[index] && PALETTE_BY_INDEX[index]) usage.push({ index, count: counts[index], name: PALETTE_BY_INDEX[index].name, rgb: PALETTE_BY_INDEX[index].rgb });
             }
-            const usage = [...counts.entries()]
-                .map(([index, count]) => ({ index, count, name: PALETTE_BY_INDEX[index].name, rgb: PALETTE_BY_INDEX[index].rgb }))
-                .sort((a, b) => b.count - a.count);
+            usage.sort((a, b) => b.count - a.count);
             t._usage = usage;
             t._usageFor = sig;
             storeSet();
@@ -1087,6 +1100,8 @@
         ctx.imageSmoothingEnabled = mode !== "nearest"; ctx.imageSmoothingQuality = mode === "nearest" ? "low" : mode;
     }
     function safeWorkingSize(w, h) {
+        w = Number.isFinite(w) && w > 0 ? w : 1;
+        h = Number.isFinite(h) && h > 0 ? h : 1;
         const scale = Math.min(1, MAX_WORK_DIM / w, MAX_WORK_DIM / h, Math.sqrt(MAX_WORK_PIXELS / (w * h)));
         return { w: Math.max(1, Math.floor(w * scale)), h: Math.max(1, Math.floor(h * scale)), scaled: scale < .999999 };
     }
@@ -1164,8 +1179,34 @@
     // Templates sit below the host's interactive layers: the legacy hover
     // border, or the app's paint preview and pixel selection (audit BUG-52 —
     // the app has no hover border, so templates used to land on top).
-    const TEMPLATE_ANCHOR_LAYERS = ["openplace-hover-border", "openplace-paint-queue-canvas-fill", "openplace-pixel-selection-fill"];
-    const templateBeforeId = () => TEMPLATE_ANCHOR_LAYERS.find((id) => map.getLayer(id));
+    // The app keeps its paint preview above its pixel selection, so the lowest
+    // anchor present in the style wins (audit B-82).
+    const TEMPLATE_ANCHOR_LAYERS = ["openplace-hover-border", "openplace-paint-queue-canvas-fill", "openplace-pixel-selection-fill", "openplace-pixel-selection-line"];
+    const layerOrder = () => (typeof map.getLayersOrder === "function" ? map.getLayersOrder() : null);
+    function templateBeforeId() {
+        const present = TEMPLATE_ANCHOR_LAYERS.filter((id) => map.getLayer(id));
+        const order = present.length > 1 ? layerOrder() : null;
+        if (!order) return present[0];
+        return present.reduce((low, id) => (order.indexOf(id) < order.indexOf(low) ? id : low));
+    }
+    const TEMPLATE_LAYER_ID = /^rtpl-(?:dot-)?lyr-(\d+)-/;
+    /** Where new layers of template t go: right below the lowest layer of the
+     *  templates above it in the list, else below the anchor. No full restack
+     *  per added layer (audit P-57). Null when the map cannot tell its layer
+     *  order: then the caller restacks. */
+    function layerBeforeIdFor(t) {
+        const order = layerOrder();
+        if (!order) return null;
+        const above = new Set();
+        for (const other of templates) { if (other === t) break; above.add(other.id); }
+        if (above.size) {
+            for (const id of order) {
+                const m = TEMPLATE_LAYER_ID.exec(id);
+                if (m && above.has(Number(m[1]))) return id;
+            }
+        }
+        return templateBeforeId() ?? undefined;
+    }
 
     function templateMode(t) {
         if (!map || !t.visible || t.archived || !templateInViewport(t)) return "hidden";
@@ -1197,11 +1238,15 @@
         if (mode === "hidden") { removeFilledTiles(t); removeDotLayer(t); return; }
         let added = false;
         if (mode === "dots") { removeFilledTiles(t); added = await renderDotLayer(t, op, version); }
-        else { removeDotLayer(t); added = await renderFilledTiles(t, op, mode === "err", version); }
+        else {
+            removeDotLayer(t);
+            t._dotGrid = null; t._dotGridSig = null; // only dot mode needs the copy (audit P-7)
+            added = await renderFilledTiles(t, op, mode === "err", version);
+        }
         if (version !== (t._renderVersion || 0)) return;
-        // Restack only when a layer was added (audit P33): every tile update
-        // used to move every layer of every template.
-        if (added) restackTemplates();
+        // New layers were placed at their spot when the map knows its layer
+        // order; otherwise restack (audit P33).
+        if (added === "restack") restackTemplates();
     }
 
     function updateTemplateMoveCoordinates(t, scaleX = 1, scaleY = 1) {
@@ -1227,20 +1272,30 @@
         map.triggerRepaint();
     }
 
+    /**
+     * The only way to (re)render a template's layers: one pass at a time per
+     * template, so two renders can never add the same source (audit B-80).
+     * Requests during a pass run once more after it. Resolves when the pass
+     * that covers this request is done.
+     */
     function queueTemplateRender(t) {
         t._renderVersion = (t._renderVersion || 0) + 1;
         t._renderAgain = true;
-        if (t._renderQueued) return;
-        t._renderQueued = true;
-        requestAnimationFrame(async () => {
+        if (t._renderPass) return t._renderPass;
+        t._renderPass = (async () => {
+            await null; // coalesce the requests of this turn
             try {
                 while (t._renderAgain) {
                     t._renderAgain = false;
                     await updateTemplateTiles(t, t._renderVersion);
                 }
             } catch (e) { WARN("template render failed", e); }
-            finally { t._renderQueued = false; if (t._renderAgain) queueTemplateRender(t); }
-        });
+            finally {
+                t._renderPass = null;
+                if (t._renderAgain && !t._deleted) queueTemplateRender(t);
+            }
+        })();
+        return t._renderPass;
     }
 
     function restackTemplates() {
@@ -1256,11 +1311,16 @@
         }
     }
 
+    // Tile canvases follow the screen size of a template pixel below zoom
+    // ≈ 11 only; above it they are full size and zoom changes nothing.
+    const canvasScaleKey = () => Math.min(1, screenPerGlobalPx());
+    /** After a zoom: re-render only templates whose mode or canvas size changes (audit P-34). */
     function refreshTemplateModes() {
         if (!map) return;
+        const scaleKey = canvasScaleKey();
         for (const t of templates) {
             const m = templateMode(t);
-            if (m !== t._mode || m === "filled" || m === "err") updateTemplateTiles(t);
+            if (m !== t._mode || ((m === "filled" || m === "err") && t._scaleKey !== scaleKey)) queueTemplateRender(t);
         }
     }
 
@@ -1276,20 +1336,20 @@
     }
 
     async function renderGridCanvas(t, onlyColor = null, includeOutline = true) {
-        const img = await ensureImg(t);
+        const { indices, w, h } = await quantizedIndices(t);
         const g = document.createElement("canvas");
-        g.width = t.w; g.height = t.h;
+        g.width = w; g.height = h;
         const gctx = g.getContext("2d", { willReadFrequently: true });
-        const d = scaledImageData(img, t.naturalW, t.naturalH, t.w, t.h, gMapScaleAlgorithm);
+        const out = gctx.createImageData(w, h), d = out.data;
         const ds = new Set(t.disabled || []);
-        for (let i = 0; i < d.length; i += 4) {
-            if (d[i + 3] <= 128) { d[i + 3] = 0; continue; }
-            const c = closestInSet(d[i], d[i + 1], d[i + 2], PALETTE);
-            if (!c || ds.has(c.index) || (onlyColor != null && c.index !== onlyColor)) { d[i + 3] = 0; continue; }
-            d[i] = c.rgb[0]; d[i + 1] = c.rgb[1]; d[i + 2] = c.rgb[2]; d[i + 3] = 255;
+        for (let p = 0, i = 0; p < indices.length; p++, i += 4) {
+            const index = indices[p];
+            if (index < 0 || ds.has(index) || (onlyColor != null && index !== onlyColor)) continue;
+            const rgb = PALETTE_BY_INDEX[index].rgb;
+            d[i] = rgb[0]; d[i + 1] = rgb[1]; d[i + 2] = rgb[2]; d[i + 3] = 255;
         }
-        if (includeOutline && gOutlineMode !== "off") applyOutline(d, t.w, t.h, gOutlineMode);
-        gctx.putImageData(new ImageData(d, t.w, t.h), 0, 0);
+        if (includeOutline && gOutlineMode !== "off") applyOutline(d, w, h, gOutlineMode);
+        gctx.putImageData(out, 0, 0);
         return g;
     }
 
@@ -1386,7 +1446,20 @@
         return ctx.getImageData(0, 0, dw, dh).data;
     }
 
-    /* Returns true when a layer was added (the caller restacks then). */
+    /** Where this render pass inserts new layers; "restack" tells the caller
+     *  to reorder instead (map without getLayersOrder). */
+    function layerPlacement(t) {
+        let placement = null;
+        return () => {
+            if (!placement) {
+                const before = layerBeforeIdFor(t);
+                placement = before === null ? { id: templateBeforeId(), added: "restack" } : { id: before, added: true };
+            }
+            return placement;
+        };
+    }
+
+    /* Returns a truthy value when a layer was added ("restack": the caller reorders). */
     async function renderFilledTiles(t, op, useErr, version) {
         let added = false;
         const grid = useErr ? t._analysis.errorCanvas : await buildGridCanvas(t);
@@ -1396,6 +1469,8 @@
 
         const sp = screenPerGlobalPx();
         const scaleDown = sp < 1;
+        t._scaleKey = Math.min(1, sp);
+        const place = layerPlacement(t);
 
         const txa = Math.floor(t.gx / TILE_SIZE), txb = Math.floor((t.gx + t.w - 1) / TILE_SIZE);
         const tya = Math.floor(t.gy / TILE_SIZE), tyb = Math.floor((t.gy + t.h - 1) / TILE_SIZE);
@@ -1454,8 +1529,8 @@
                     map.addLayer({
                         id: e.layerId, type: "raster", source: e.sourceId,
                         paint: { "raster-opacity": op, "raster-resampling": "nearest", "raster-fade-duration": 0 }
-                    }, templateBeforeId());
-                    added = true;
+                    }, place().id);
+                    added = place().added;
                 } else {
                     try { map.getSource(e.sourceId).setCoordinates(coords); } catch (err) {  }
                     if (rebuilt) refreshCanvasSource(e.sourceId);
@@ -1484,10 +1559,13 @@
         return t._dotGrid;
     }
 
-    /* Returns true when a layer was added (the caller restacks then). */
+    /* Returns a truthy value when a layer was added ("restack": the caller reorders). */
     async function renderDotLayer(t, op, version) {
         if (!t._dotTiles) t._dotTiles = new Map();
         let added = false;
+        const place = layerPlacement(t);
+        // One 3× pixel buffer per size for the whole pass (audit P-57).
+        let scratch = null;
         const S = DOT_SCALE;
         const grid = await buildDotGrid(t);
         if (version !== (t._renderVersion || 0)) return;
@@ -1526,7 +1604,9 @@
                     const cv = e.canvas || (e.canvas = document.createElement("canvas"));
                     cv.width = ow * S; cv.height = oh * S;
                     const ctx = cv.getContext("2d");
-                    const out = ctx.createImageData(cv.width, cv.height);
+                    if (scratch && scratch.width === cv.width && scratch.height === cv.height) scratch.data.fill(0);
+                    else scratch = ctx.createImageData(cv.width, cv.height);
+                    const out = scratch;
                     const od = out.data, W = cv.width, gd = grid.data, gw = grid.gw;
                     const offX = ix0 - t.gx, offY = iy0 - t.gy;
                     for (let y = 0; y < oh; y++) {
@@ -1546,12 +1626,15 @@
 
                 if (fresh || !map.getSource(e.sourceId)) {
                     if (!styleAcceptsLayers(map)) return added; // style rebuilding: style.load re-adds
+                    // Same as filled mode: a leftover source or layer is replaced (audit B-80).
+                    if (map.getLayer(e.layerId)) map.removeLayer(e.layerId);
+                    if (map.getSource(e.sourceId)) map.removeSource(e.sourceId);
                     map.addSource(e.sourceId, { type: "canvas", canvas: e.canvas, coordinates: coords, animate: false });
                     map.addLayer({
                         id: e.layerId, type: "raster", source: e.sourceId,
                         paint: { "raster-opacity": op, "raster-resampling": "nearest", "raster-fade-duration": 0 }
-                    }, templateBeforeId());
-                    added = true;
+                    }, place().id);
+                    added = place().added;
                 } else {
                     try { map.getSource(e.sourceId).setCoordinates(coords); } catch (err) {  }
                     if (rebuilt) refreshCanvasSource(e.sourceId);
@@ -2221,11 +2304,13 @@
         return t;
     }
 
-    async function addTemplateFromDataUrl(dataUrl, name, lngLat, loadedImg = null, globalPosition = null) {
+    /** Add a template. `look` (optional) sets the size, opacity, ratio lock,
+     *  disabled colours and lock before the first render (audit P-57). */
+    async function addTemplateFromDataUrl(dataUrl, name, lngLat, loadedImg = null, globalPosition = null, look = null) {
         if (!map) { setStatus("Map not ready yet — try again in a moment.", "error", 5000); return null; }
         const img = loadedImg || await loadImage(dataUrl, name || "image");
         const naturalW = img.naturalWidth, naturalH = img.naturalHeight;
-        const safe = safeWorkingSize(naturalW, naturalH);
+        const safe = safeWorkingSize(look?.w || naturalW, look?.h || naturalH);
 
         let gx, gy;
         if (Array.isArray(globalPosition) && Number.isFinite(globalPosition[0]) && Number.isFinite(globalPosition[1])) {
@@ -2248,13 +2333,13 @@
             name: cleanText(name, `template ${id}`),
             dataUrl, naturalW, naturalH,
             gx, gy, w: safe.w, h: safe.h,
-            opacity: 0.7, visible: true, locked: false, archived: false,
-            aspectLock: true, disabled: []
+            opacity: look?.opacity ?? 0.7, visible: true, locked: !!look?.locked, archived: false,
+            aspectLock: look?.aspectLock ?? true, disabled: look?.disabled ? [...look.disabled] : []
         };
         templates.unshift(t);
         selectedId = t.id;
         showToast(`Placing “${t.name}”…`, "progress", 0);
-        await updateTemplateTiles(t);
+        await queueTemplateRender(t);
         queueColorUsage(t);
         storeSet();
         renderPanel();
@@ -2277,6 +2362,7 @@
 
     function resetTemplateCaches(t) {
         t._gridCanvas = null; t._gridSig = null;
+        t._quant = null; t._targetCache = null;
         t._mapPreview = null; t._mapPreviewSig = null; t._mapPreviewPromise = null; t._mapPreviewPromiseSig = null;
         t._usage = null; t._usageFor = null;
         queueColorUsage(t);
@@ -2285,17 +2371,39 @@
         if (map) { removeFilledTiles(t); removeDotLayer(t); }
     }
 
+    /** Free a template's big buffers (decoded image, grid, quantisation,
+     *  analysis): archived, hidden and long out-of-view templates hold
+     *  hundreds of MB otherwise (audit P-7). Everything is rebuilt on demand. */
+    function releaseTemplateMemory(t) {
+        t._workVersion = (t._workVersion || 0) + 1; // in-flight work stops
+        if (t._gridCanvas) { t._gridCanvas.width = 0; t._gridCanvas.height = 0; }
+        t._gridCanvas = null; t._gridSig = null;
+        t._dotGrid = null; t._dotGridSig = null;
+        t._quant = null; t._targetCache = null;
+        t._analysis = null;
+        t._imgEl = null; t._imgPromise = null;
+    }
+    const IDLE_RELEASE_MS = 60_000;
+    function releaseIdleTemplates() {
+        if (!map) return;
+        const now = Date.now();
+        for (const t of templates) {
+            if (templateInViewport(t)) { t._outOfViewSince = 0; continue; }
+            if (!t._outOfViewSince) { t._outOfViewSince = now; continue; }
+            if (now - t._outOfViewSince >= IDLE_RELEASE_MS && (t._gridCanvas || t._imgEl || t._quant || t._analysis)) releaseTemplateMemory(t);
+        }
+    }
+
     async function setTemplateArchived(t, archived) {
         t.archived = archived;
         if (archived) {
             t.visible = false;
-            t._workVersion = (t._workVersion || 0) + 1;
             queuedColorUsage.delete(t);
-            t._analysis = null;
+            releaseTemplateMemory(t);
         } else {
             t.visible = true;
         }
-        await updateTemplateTiles(t);
+        await queueTemplateRender(t);
         storeSet();
         renderPanel();
         updateOverlay();
@@ -2768,26 +2876,13 @@
         showToast("Importing shared template…", "progress", 0);
         const img = await loadImage(shared.d, "shared template");
         const placement = lastPixel ? [gpxToLng(lastPixel.gx), gpyToLat(lastPixel.gy)] : null;
-        const sharedPosition = Array.isArray(shared.p) && Number.isFinite(shared.p[0]) && Number.isFinite(shared.p[1]) ? shared.p : null;
-        const t = await addTemplateFromDataUrl(shared.d, String(shared.n || "Shared template").slice(0, 120), placement, img, sharedPosition);
+        const sharedPosition = shared.p;
+        // The shared size, look and lock apply before the first render (audit P-57: it rendered twice).
+        const t = await addTemplateFromDataUrl(shared.d, shared.n, placement, img, sharedPosition, {
+            w: shared.w || img.naturalWidth, h: shared.h || img.naturalHeight,
+            opacity: shared.o, aspectLock: shared.a, disabled: shared.x, locked: true
+        });
         if (!t) throw new Error("The map is not ready yet.");
-        const safe = safeWorkingSize(Number(shared.w) || img.naturalWidth, Number(shared.h) || img.naturalHeight);
-        t.w = safe.w;
-        t.h = safe.h;
-        if (sharedPosition) {
-            t.gx = wrapHorizontal(Math.round(sharedPosition[0]));
-            t.gy = clamp(Math.round(sharedPosition[1]), 0, WORLD_PIXELS - safe.h);
-        }
-        t.opacity = clamp(Number(shared.o), 0, 1);
-        if (!Number.isFinite(t.opacity)) t.opacity = .7;
-        t.aspectLock = shared.a !== false;
-        t.disabled = Array.isArray(shared.x) ? shared.x.filter((index) => PALETTE_BY_INDEX[index]) : [];
-        t.locked = true;
-        resetTemplateCaches(t);
-        await updateTemplateTiles(t);
-        renderPanel();
-        updateOverlay();
-        storeSet();
         goToTemplate(t);
         showToast(sharedPosition ? "Shared template added locked at its original location." : "Shared template added locked.", "success", 5000);
         return t;
@@ -3106,7 +3201,7 @@
             if (wasMoving && t && errorMode && t.visible) {
                 const card = panelBody.querySelector(`[data-card="${t.id}"]`);
                 if (card) refreshAnalysis(t, card);
-                else { analyzeTemplate(t).then(() => updateTemplateTiles(t)).catch(() => {}); }
+                else { analyzeTemplate(t).then(() => queueTemplateRender(t)).catch(() => {}); }
             }
         };
 
@@ -3645,7 +3740,7 @@
     }
 
     async function applyGlobalDisplayChange() {
-        for (const t of templates) await updateTemplateTiles(t);
+        for (const t of templates) await queueTemplateRender(t);
         refreshViewportTemplateRenders();
     }
 
@@ -3659,7 +3754,7 @@
             }
             if (pending.length) setStatus(`Compared ${pending.length} template${pending.length === 1 ? "" : "s"}.`, "success", 2500);
         }
-        for (const t of templates) await updateTemplateTiles(t);
+        for (const t of templates) await queueTemplateRender(t);
         renderPanel();
     }
 
@@ -4210,7 +4305,7 @@
                     queuedColorUsage.delete(t);
                     t._analysis = null;
                 }
-                await updateTemplateTiles(t);
+                await queueTemplateRender(t);
                 if (t.visible) {
                     queueColorUsage(t);
                     autoAnalyzeTick();
@@ -4219,7 +4314,7 @@
             });
             card.querySelector(".rtpl-lock").addEventListener("click", async () => {
                 t.locked = !t.locked;
-                await updateTemplateTiles(t);
+                await queueTemplateRender(t);
 
                 renderPanel(); updateOverlay(); storeSet();
                 if (t.locked && !t.collapsed) {
@@ -4238,7 +4333,7 @@
                 t.w = safe.w; t.h = safe.h;
                 if (safe.scaled) showToast(`1:1 is limited to ${safe.w}×${safe.h} for browser safety.`, "info");
                 markGeometryChanged(t);
-                await updateTemplateTiles(t); updateOverlay(); renderPanel(); storeSet();
+                await queueTemplateRender(t); updateOverlay(); renderPanel(); storeSet();
             });
 
             if (!t.locked) {
@@ -4250,7 +4345,7 @@
                     t.gx = wrapHorizontal(ntx * TILE_SIZE + npx - PX_BASE);
                     t.gy = clamp(nty * TILE_SIZE + npy - PX_BASE, 0, WORLD_PIXELS - t.h);
                     markGeometryChanged(t);
-                    await updateTemplateTiles(t); updateOverlay(); storeSet();
+                    await queueTemplateRender(t); updateOverlay(); storeSet();
                 };
                 for (const sel of [".rtpl-tx", ".rtpl-ty", ".rtpl-px", ".rtpl-py"]) {
                     card.querySelector(sel).addEventListener("change", applyPos);
@@ -4260,7 +4355,7 @@
                     t.gx = wrapHorizontal(lastPixel.gx);
                     t.gy = clamp(lastPixel.gy, 0, WORLD_PIXELS - t.h);
                     markGeometryChanged(t);
-                    await updateTemplateTiles(t); updateOverlay(); renderPanel(); storeSet();
+                    await queueTemplateRender(t); updateOverlay(); renderPanel(); storeSet();
                 });
             }
 
@@ -4288,7 +4383,7 @@
             if (totalsEl) totalsEl.textContent = "Analysis failed (see console).";
             return;
         }
-        await updateTemplateTiles(t);
+        await queueTemplateRender(t);
         if (card) renderColorList(t, card);
     }
 
@@ -4298,7 +4393,7 @@
         queueColorUsage(t);
         if (errorMode && t.visible && t.w * t.h <= AUTO_MAX_PIXELS) {
             analyzeTemplate(t)
-                .then(() => { updateTemplateTiles(t); applyAnalysisToCard(t, cardOf(t)); })
+                .then(() => { queueTemplateRender(t); applyAnalysisToCard(t, cardOf(t)); })
                 .catch(() => {});
         }
     }
@@ -4328,7 +4423,7 @@
         try {
             for (const t of actives) {
                 try { await analyzeTemplate(t); } catch (e) { continue; }
-                if (errorMode && t.visible) await updateTemplateTiles(t);
+                if (errorMode && t.visible) await queueTemplateRender(t);
                 applyAnalysisToCard(t, cardOf(t));
             }
         } finally {
@@ -4508,7 +4603,7 @@
                 if (e.target.checked) t.disabled = t.disabled.filter((x) => x !== u.index);
                 else if (!t.disabled.includes(u.index)) t.disabled.push(u.index);
                 t._analysis = null;
-                await updateTemplateTiles(t);
+                await queueTemplateRender(t);
                 storeSet();
                 applyAnalysisToCard(t, card);
                 // Only this template changed (audit P33): analyse it alone.
@@ -4523,7 +4618,7 @@
 
             for (const cb of list.querySelectorAll(".rtpl-cl-row input")) cb.checked = !disableAll;
             t._analysis = null;
-            await updateTemplateTiles(t);
+            await queueTemplateRender(t);
             storeSet();
             applyAnalysisToCard(t, card);
             autoAnalyzeTick();
@@ -5557,7 +5652,7 @@
                 t.gy = clamp(t.gy, 0, WORLD_PIXELS - t.h);
                 resetTemplateCaches(t);
                 t._imgEl = img; t._imgPromise = null;
-                await updateTemplateTiles(t);
+                await queueTemplateRender(t);
                 renderPanel(); updateOverlay(); storeSet();
             }
         } else {
@@ -5619,7 +5714,7 @@
             if (!templateInViewport(t)) continue;
             if (largeDotTemplate(t)) deferred.push(t);
             else {
-                await updateTemplateTiles(t, t._renderVersion);
+                await queueTemplateRender(t);
                 if (token !== deferredLayerRenderToken) return; // a newer pass took over
             }
         }
@@ -5629,7 +5724,7 @@
             if (!map || token !== deferredLayerRenderToken) return;
             const t = deferred[index++];
             showToast(`Loading large template ${index} of ${deferred.length}…`, "progress", 0);
-            try { await updateTemplateTiles(t); } catch (e) { WARN("large template render failed", e); }
+            try { await queueTemplateRender(t); } catch (e) { WARN("large template render failed", e); }
             if (index < deferred.length) deferLayerRender(renderNext);
             else showToast("Large templates loaded.", "success", 3000);
         };
