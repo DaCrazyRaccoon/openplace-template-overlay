@@ -46,11 +46,21 @@ Install [Tampermonkey for Safari](https://www.tampermonkey.net/index.php?browser
 1. Open the **Templates** panel from the button in the lower-left corner.
 2. Select **Add image**, or drag an image onto the page. Aseprite files (`.ase` / `.aseprite`) work too; a file with several layers asks whether to add each layer as its own template or one flattened template.
 3. If a map pixel is selected first, the template starts with its top-left corner at that pixel.
-4. Drag a template to move it. Turn on **Edit mode** to resize it with handles.
+4. Drag an unlocked template to move it, or use its handles to resize it. Lock it once it is aligned.
 5. Expand a template card for its per-template controls.
 6. To show one paint color only on locked templates, select a color in the openplace palette, then enable **Selected color mode** in Settings.
 
 The image editor can convert an image to the openplace palette before adding it as a new template or replacing an existing template.
+
+Keyboard: while the Templates panel is open (or the pointer is on its button), 1–9 jump to a template and - / + change the selected template's opacity. W, A, S, D and the arrow keys pan the map.
+
+## The openplace app
+
+The new openplace frontend bundles this script (embedded mode, with its own launcher and theme). When that app is served at a `/beta` URL, the userscript notices it and stays inactive, so only the app's copy runs. The app copy is a byte copy of a commit of this repository (see `scripts/sync-template-overlay.mjs` in the frontend repository).
+
+## Share service
+
+`share-service/` is the Cloudflare Worker behind the 10-character share codes. See `share-service/DEPLOY-NOTES.md`.
 
 ## License
 
