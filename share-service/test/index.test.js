@@ -150,6 +150,15 @@ describe("origins and headers (SS-8)", () => {
         assert.equal((await share(PAYLOAD, IDENTITY, { origin: "http://localhost:3000" })).status, 201);
     });
 
+    it("lets vibeplace.art share and embed the challenge, but not other sites", async () => {
+        const res = await share(PAYLOAD, IDENTITY, { origin: "https://vibeplace.art" });
+        assert.equal(res.status, 201);
+        assert.equal(res.headers.get("Access-Control-Allow-Origin"), "https://vibeplace.art");
+        assert.equal((await share(PAYLOAD, IDENTITY, { origin: "https://evil.example" })).status, 403);
+        const page = await worker.fetch(new Request(`${HOST}/v1/challenge`), env);
+        assert.match(page.headers.get("Content-Security-Policy"), /frame-ancestors [^;]*https:\/\/vibeplace\.art/);
+    });
+
     it("sends nosniff, a preflight max-age and the proof header in the preflight", async () => {
         const res = await worker.fetch(new Request(`${HOST}/v1/share`, { method: "OPTIONS", headers: { Origin: ORIGIN } }), env);
         assert.equal(res.status, 204);

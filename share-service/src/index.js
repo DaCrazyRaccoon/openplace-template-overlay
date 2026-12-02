@@ -2,14 +2,15 @@
 // Local development origins (http://localhost / 127.0.0.1, any port) are
 // allowed only when the deployment sets ALLOW_LOCAL_ORIGINS = "1" (audit SS-8).
 const PRIMARY_ORIGIN = "https://openplace.live";
-const PRODUCTION_ORIGINS = new Set([PRIMARY_ORIGIN, "https://www.openplace.live"]);
+// vibeplace.art is the public alpha copy of openplace (same overlay, same codes).
+const PRODUCTION_ORIGINS = new Set([PRIMARY_ORIGIN, "https://www.openplace.live", "https://vibeplace.art", "https://www.vibeplace.art"]);
 const LOCAL_ORIGIN = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/;
 
 function originPolicy(env) {
     const allowLocal = env?.ALLOW_LOCAL_ORIGINS === "1";
     return {
         allows: (origin) => typeof origin === "string" && (PRODUCTION_ORIGINS.has(origin) || (allowLocal && LOCAL_ORIGIN.test(origin))),
-        frameAncestors: `https://openplace.live https://www.openplace.live${allowLocal ? " http://localhost:* http://127.0.0.1:*" : ""}`
+        frameAncestors: `https://openplace.live https://www.openplace.live https://vibeplace.art https://www.vibeplace.art${allowLocal ? " http://localhost:* http://127.0.0.1:*" : ""}`
     };
 }
 
