@@ -2133,7 +2133,9 @@
             Object.assign(frame.style, { width: "min(380px,100%)", height: "190px", border: "1px solid #344150", borderRadius: "10px", background: "#10161c", boxShadow: "0 18px 48px #0009" });
             root.addEventListener("click", (event) => { if (event.target === root) finish(new Error("Share verification cancelled.")); });
             window.addEventListener("message", receive);
-            frame.src = SHARE_SERVICE_ORIGIN + "/v1/challenge";
+            const challengeUrl = new URL("/v1/challenge", SHARE_SERVICE_ORIGIN);
+            challengeUrl.searchParams.set("parentOrigin", location.origin);
+            frame.src = challengeUrl.toString();
             root.appendChild(frame);
             document.body.appendChild(root);
         });
