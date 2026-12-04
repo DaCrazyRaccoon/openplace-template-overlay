@@ -3,7 +3,7 @@
 // @namespace    https://github.com/DaCrazyRaccoon/
 // @description  Drag-and-drop image template overlays for openplace, with responsive large-image editing, palette dithering, and grid-aligned resizing.
 // @license      MPL-2.0
-// @version      1.13.0
+// @version      1.14.0
 // @updateURL    https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-overlay/main/openplace-Template-Overlay.user.js
 // @downloadURL  https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-overlay/main/openplace-Template-Overlay.user.js
 // @homepageURL  https://github.com/DaCrazyRaccoon/openplace-template-overlay
@@ -31,8 +31,9 @@
     const MAX_WORK_PIXELS = 16_000_000, MAX_WORK_DIM = 8192;
     const SCALE_ALGORITHMS = [["nearest","Nearest-neighbor (crisp)"],["low","Smooth — low quality"],["medium","Smooth — medium quality"],["high","Smooth — high quality"]];
 
-    const SCRIPT_VERSION = "1.13.0";
+    const SCRIPT_VERSION = "1.14.0";
     const CHANGELOG = [
+        { version: "1.14.0", changes: [["Added", "In the openplace app, sharing a template copies a link: it opens the map at the template and shows the import preview. Click the code to copy the code alone."]] },
         { version: "1.13.0", changes: [["Changed", "In the openplace app, pixel coordinates are 0-based like the app's own pixel panel (the userscript keeps 1-based numbers)."], ["Changed", "The +, - and 1–9 template hotkeys only work while the Templates panel is open or the pointer is on it; otherwise the keys zoom the map."], ["Changed", "In the app (and without userscript storage), template images are saved in the browser's database instead of the small page storage, so large templates survive a reload. Existing saves move over automatically."], ["Fixed", "Much less memory: hidden, archived and long off-screen templates free their buffers, the tile cache is bounded, and the Difference-only image is only built while that mode is on."], ["Fixed", "Faster colour checks, colour counts and zoom; the editor reuses its preview for Download and Apply; a shared template renders once on import."], ["Fixed", "Templates sit below the app's pixel selection; the editor's \"Add as new template\" uses the selected pixel; the eyedropper ignores templates that are not drawn; overlapping renders can no longer fail."], ["Fixed", "Leaving the map hides the panel until you come back (and no longer throws errors from the old map); logging out clears your unlocked colours."]] },
         { version: "1.12.1", changes: [["Changed", "Aseprite sprites larger than 8192 px per side or 16 M pixels are refused with the usual \"too large\" message: that is the limit every other import uses. Export such sprites as a PNG."], ["Changed", "An Aseprite file with more than 32 visible layers is imported as one flattened template."], ["Fixed", "Damaged or hostile Aseprite files can no longer freeze or crash the tab (palette, compressed data, cel, tileset and layer sizes are checked)."], ["Fixed", "A multi-layer Aseprite import that stops part-way says how many layers were added; the flattened image is only prepared when you choose it."], ["Fixed", "Backups, saved templates and share codes are checked field by field: bad sizes, positions, opacity or names are repaired or refused."], ["Fixed", "The userscript no longer starts on top of the new openplace frontend when that frontend is served at /beta."], ["Changed", "Update links point to the renamed repository (openplace-template-overlay)."]] },
         { version: "1.12.0", changes: [["Added", "Aseprite files (.ase / .aseprite) import like any image: Add image, drag and drop, and the editor. The first frame is used, composited like Aseprite (visible layers, opacity, blend modes, tilemaps)."], ["Added", "A multi-layer Aseprite file asks whether to add each layer as its own aligned template or one flattened template."], ["Fixed", "A theme or satellite switch on the page no longer sends the map into an endless style rebuild (page frozen, \"getStyle() is undefined\" and \"Style is not done loading\" errors) while templates are on the map: the overlay lifts its layers off the map for the page's style swap and puts them back afterwards."]] },
@@ -2760,19 +2761,38 @@
         dialog.primary.style.borderColor = "#4a82ed";
     }
 
-    function showShareCode(code) {
+    /** In the app: a link that opens the map at the template and its import preview. */
+    function shareLinkFor(t, code) {
+        const w = Math.max(1, Number(t?.w) || 1), h = Math.max(1, Number(t?.h) || 1);
+        const lng = gpxToLng((Number(t?.gx) || 0) + w / 2), lat = gpyToLat((Number(t?.gy) || 0) + h / 2);
+        // The template fills about 60% of an 800 x 450 view.
+        const worldPerPixel = Math.max(w / 480, h / 270, 1 / 16);
+        const zoom = Math.min(16, Math.max(6, Math.log2(WORLD_PIXELS / (512 * worldPerPixel))));
+        return `${location.origin}/?lat=${lat.toFixed(5)}&lng=${lng.toFixed(5)}&zoom=${zoom.toFixed(2)}&template=${code}`;
+    }
+
+    function showShareCode(code, t) {
         const dialog = getShareDialog();
         resetShareDialogPrimary(dialog);
+        // In the app the button copies a link; the code copies itself on click.
+        const asLink = EMBEDDED && !!t;
+        const primaryLabel = asLink ? "Copy link" : "Copy share code";
+        const codeRow = dialog.inputs[0].parentElement;
+        codeRow.style.cursor = asLink ? "pointer" : "";
+        codeRow.title = asLink ? "Copy code" : "";
+        codeRow.onclick = asLink ? async () => {
+            showToast(await copyToClipboard(dialog.getCode()) ? "Share code copied." : "Copy failed.", "success", 2500);
+        } : null;
         dialog.title.textContent = "Share template";
-        dialog.subtitle.textContent = "Send this 10-character code to another user.";
+        dialog.subtitle.textContent = asLink ? "Send this link, or the 10-character code." : "Send this 10-character code to another user.";
         dialog.preview.style.display = "none";
         dialog.onCodeChange = null;
         dialog.setCode(code);
         dialog.setReadOnly(true);
-        dialog.primary.textContent = "Copy share code";
+        dialog.primary.textContent = primaryLabel;
         dialog.close.textContent = "Close";
         dialog.primary.onclick = async () => {
-            const ok = await copyToClipboard(dialog.getCode());
+            const ok = await copyToClipboard(asLink ? shareLinkFor(t, dialog.getCode()) : dialog.getCode());
             // The button itself confirms the copy: label + color flash.
             resetShareDialogPrimary(dialog);
             dialog.primary.textContent = ok ? "Copied!" : "Copy failed";
@@ -2780,7 +2800,7 @@
             dialog.primary.style.borderColor = ok ? "#2f9e63" : "#c24b45";
             dialog.revertTimer = setTimeout(() => {
                 resetShareDialogPrimary(dialog);
-                dialog.primary.textContent = "Copy share code";
+                dialog.primary.textContent = primaryLabel;
             }, 1500);
             if (!ok) showToast("Copy failed. Select the code and copy it manually.", "error", 5000);
         };
@@ -2798,6 +2818,10 @@
             dialog.subtitle.textContent = "Enter the 10-character code you received.";
         };
         dialog.title.textContent = "Import template";
+        const codeRow = dialog.inputs[0].parentElement;
+        codeRow.onclick = null;
+        codeRow.style.cursor = "";
+        codeRow.title = "";
         dialog.setCode("");
         dialog.setReadOnly(false);
         dialog.close.textContent = "Cancel";
@@ -2860,9 +2884,13 @@
                     throw new Error("The sharing service returned an existing code that holds a different template, so it was not copied. Try again later.");
                 }
             }
-            showShareCode(result.code);
-            const message = result.reused ? "Existing share code copied." : "Share code copied.";
-            showToast(await copyToClipboard(result.code) ? message : "Share code is ready to copy.", "success", 5000);
+            showShareCode(result.code, t);
+            if (EMBEDDED) {
+                showToast(await copyToClipboard(shareLinkFor(t, result.code)) ? "Link copied." : "Link is ready to copy.", "success", 5000);
+            } else {
+                const message = result.reused ? "Existing share code copied." : "Share code copied.";
+                showToast(await copyToClipboard(result.code) ? message : "Share code is ready to copy.", "success", 5000);
+            }
         } catch (e) {
             showToast(e?.message || "Could not create a share code.", "error", 7000);
         }
