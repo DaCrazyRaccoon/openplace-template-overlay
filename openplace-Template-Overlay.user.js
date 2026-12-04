@@ -3,7 +3,7 @@
 // @namespace    https://github.com/DaCrazyRaccoon/
 // @description  Drag-and-drop image template overlays for openplace, with responsive large-image editing, palette dithering, and grid-aligned resizing.
 // @license      MPL-2.0
-// @version      1.14.0
+// @version      1.14.1
 // @updateURL    https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-overlay/main/openplace-Template-Overlay.user.js
 // @downloadURL  https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-overlay/main/openplace-Template-Overlay.user.js
 // @homepageURL  https://github.com/DaCrazyRaccoon/openplace-template-overlay
@@ -31,8 +31,9 @@
     const MAX_WORK_PIXELS = 16_000_000, MAX_WORK_DIM = 8192;
     const SCALE_ALGORITHMS = [["nearest","Nearest-neighbor (crisp)"],["low","Smooth — low quality"],["medium","Smooth — medium quality"],["high","Smooth — high quality"]];
 
-    const SCRIPT_VERSION = "1.14.0";
+    const SCRIPT_VERSION = "1.14.1";
     const CHANGELOG = [
+        { version: "1.14.1", changes: [["Changed", "The import dialog also takes a pasted template link, not only the 10-character code."]] },
         { version: "1.14.0", changes: [["Added", "In the openplace app, sharing a template copies a link: it opens the map at the template and shows the import preview. Click the code to copy the code alone."]] },
         { version: "1.13.0", changes: [["Changed", "In the openplace app, pixel coordinates are 0-based like the app's own pixel panel (the userscript keeps 1-based numbers)."], ["Changed", "The +, - and 1–9 template hotkeys only work while the Templates panel is open or the pointer is on it; otherwise the keys zoom the map."], ["Changed", "In the app (and without userscript storage), template images are saved in the browser's database instead of the small page storage, so large templates survive a reload. Existing saves move over automatically."], ["Fixed", "Much less memory: hidden, archived and long off-screen templates free their buffers, the tile cache is bounded, and the Difference-only image is only built while that mode is on."], ["Fixed", "Faster colour checks, colour counts and zoom; the editor reuses its preview for Download and Apply; a shared template renders once on import."], ["Fixed", "Templates sit below the app's pixel selection; the editor's \"Add as new template\" uses the selected pixel; the eyedropper ignores templates that are not drawn; overlapping renders can no longer fail."], ["Fixed", "Leaving the map hides the panel until you come back (and no longer throws errors from the old map); logging out clears your unlocked colours."]] },
         { version: "1.12.1", changes: [["Changed", "Aseprite sprites larger than 8192 px per side or 16 M pixels are refused with the usual \"too large\" message: that is the limit every other import uses. Export such sprites as a PNG."], ["Changed", "An Aseprite file with more than 32 visible layers is imported as one flattened template."], ["Fixed", "Damaged or hostile Aseprite files can no longer freeze or crash the tab (palette, compressed data, cel, tileset and layer sizes are checked)."], ["Fixed", "A multi-layer Aseprite import that stops part-way says how many layers were added; the flattened image is only prepared when you choose it."], ["Fixed", "Backups, saved templates and share codes are checked field by field: bad sizes, positions, opacity or names are repaired or refused."], ["Fixed", "The userscript no longer starts on top of the new openplace frontend when that frontend is served at /beta."], ["Changed", "Update links point to the renamed repository (openplace-template-overlay)."]] },
@@ -2690,7 +2691,7 @@
         const close = document.createElement("button");
         const inputs = Array.from({ length: 10 }, () => document.createElement("input"));
         const setCode = (value) => {
-            const chars = String(value || "").replace(/[^A-Za-z0-9]/g, "").slice(0, inputs.length).split("");
+            const chars = shareCodeFromText(value).slice(0, inputs.length).split("");
             inputs.forEach((input, index) => { input.value = chars[index] || ""; });
         };
         const getCode = () => inputs.map((input) => input.value).join("");
@@ -2771,6 +2772,13 @@
         return `${location.origin}/?lat=${lat.toFixed(5)}&lng=${lng.toFixed(5)}&zoom=${zoom.toFixed(2)}&template=${code}`;
     }
 
+    /** The share code in pasted text: a template link's `template=` value, else its letters and digits. */
+    function shareCodeFromText(value) {
+        const text = String(value || "");
+        const linked = /[?&#]template=([A-Za-z0-9]{10})(?![A-Za-z0-9])/.exec(text);
+        return linked ? linked[1] : text.replace(/[^A-Za-z0-9]/g, "");
+    }
+
     function showShareCode(code, t) {
         const dialog = getShareDialog();
         resetShareDialogPrimary(dialog);
@@ -2816,7 +2824,7 @@
             pendingShare = null;
             dialog.preview.style.display = "none";
             dialog.primary.textContent = "Preview template";
-            dialog.subtitle.textContent = "Enter the 10-character code you received.";
+            dialog.subtitle.textContent = "Paste the link or the 10-character code.";
         };
         dialog.title.textContent = "Import template";
         const codeRow = dialog.inputs[0].parentElement;
@@ -5975,7 +5983,7 @@
             gpToTilePixel, parseCoords, coordString, lngToGpx, latToGpy, gpxToLng, gpyToLat,
             wrapHorizontal, unwrapHorizontalNear, safeWorkingSize, clamp, closestInSet, escapeHtml, cleanText,
             normalizeTemplateRecord, normalizeTemplateList, sanitizeSettings, sanitizePresets,
-            encodeSharePayload, readShareCode, normalizeSharePayload, shareIdentityOf,
+            encodeSharePayload, readShareCode, shareCodeFromText, normalizeSharePayload, shareIdentityOf,
             decodeAseprite, inflateZlib, stepMissingForColor, filterPaintBody,
             /** Replace the template list (for filterPaintBody). */
             setTemplates(list) { templates = list; },
