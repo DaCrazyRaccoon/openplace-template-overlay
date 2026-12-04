@@ -2781,7 +2781,8 @@
         codeRow.style.cursor = asLink ? "pointer" : "";
         codeRow.title = asLink ? "Copy code" : "";
         codeRow.onclick = asLink ? async () => {
-            showToast(await copyToClipboard(dialog.getCode()) ? "Share code copied." : "Copy failed.", "success", 2500);
+            const ok = await copyToClipboard(dialog.getCode());
+            showToast(ok ? "Share code copied." : "Copy failed.", ok ? "success" : "error", 2500);
         } : null;
         dialog.title.textContent = "Share template";
         dialog.subtitle.textContent = asLink ? "Send this link, or the 10-character code." : "Send this 10-character code to another user.";
