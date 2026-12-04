@@ -3,7 +3,7 @@
 // @namespace    https://github.com/DaCrazyRaccoon/
 // @description  Drag-and-drop image template overlays for openplace, with responsive large-image editing, palette dithering, and grid-aligned resizing.
 // @license      MPL-2.0
-// @version      1.14.1
+// @version      1.14.2
 // @updateURL    https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-overlay/main/openplace-Template-Overlay.user.js
 // @downloadURL  https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-overlay/main/openplace-Template-Overlay.user.js
 // @homepageURL  https://github.com/DaCrazyRaccoon/openplace-template-overlay
@@ -31,8 +31,9 @@
     const MAX_WORK_PIXELS = 16_000_000, MAX_WORK_DIM = 8192;
     const SCALE_ALGORITHMS = [["nearest","Nearest-neighbor (crisp)"],["low","Smooth — low quality"],["medium","Smooth — medium quality"],["high","Smooth — high quality"]];
 
-    const SCRIPT_VERSION = "1.14.1";
+    const SCRIPT_VERSION = "1.14.2";
     const CHANGELOG = [
+        { version: "1.14.2", changes: [["Fixed", "Unchecking a color keeps its left to place count."]] },
         { version: "1.14.1", changes: [["Changed", "The import dialog also takes a pasted template link, not only the 10-character code."]] },
         { version: "1.14.0", changes: [["Added", "In the openplace app, sharing a template copies a link: it opens the map at the template and shows the import preview. Click the code to copy the code alone."]] },
         { version: "1.13.0", changes: [["Changed", "In the openplace app, pixel coordinates are 0-based like the app's own pixel panel (the userscript keeps 1-based numbers)."], ["Changed", "The +, - and 1–9 template hotkeys only work while the Templates panel is open or the pointer is on it; otherwise the keys zoom the map."], ["Changed", "In the app (and without userscript storage), template images are saved in the browser's database instead of the small page storage, so large templates survive a reload. Existing saves move over automatically."], ["Fixed", "Much less memory: hidden, archived and long off-screen templates free their buffers, the tile cache is bounded, and the Difference-only image is only built while that mode is on."], ["Fixed", "Faster colour checks, colour counts and zoom; the editor reuses its preview for Download and Apply; a shared template renders once on import."], ["Fixed", "Templates sit below the app's pixel selection; the editor's \"Add as new template\" uses the selected pixel; the eyedropper ignores templates that are not drawn; overlapping renders can no longer fail."], ["Fixed", "Leaving the map hides the panel until you come back (and no longer throws errors from the old map); logging out clears your unlocked colours."]] },
@@ -1010,19 +1011,27 @@
         const memo = new Map();
         let correct = 0, missing = 0, wrong = 0;
 
+        // Per-colour counts cover every colour, hidden ones too, so unchecking
+        // a colour keeps its "left to place" number. Totals, the mask and the
+        // difference image only cover the colours that are shown.
+        const all = quant.indices;
         for (let p = 0; p < n; p++) {
-            const ti = target[p];
-            if (ti < 0) continue;
-            let pc = perColor.get(ti);
-            if (!pc) { pc = { total: 0, correct: 0 }; perColor.set(ti, pc); }
+            const qi = all[p];
+            if (qi < 0) continue;
+            let pc = perColor.get(qi);
+            if (!pc) { pc = { total: 0, correct: 0 }; perColor.set(qi, pc); }
             pc.total++;
 
             const i = p * 4;
+            const painted = pd[i + 3] > 128;
+            const match = painted && paletteIndexOf(pd[i], pd[i + 1], pd[i + 2], memo) === qi;
+            if (match) pc.correct++;
+            if (target[p] < 0) continue;
             let col;
-            if (pd[i + 3] <= 128) {
+            if (!painted) {
                 missing++; col = ERR_YELLOW;
-            } else if (paletteIndexOf(pd[i], pd[i + 1], pd[i + 2], memo) === ti) {
-                correct++; pc.correct++; correctMask[p] = 1; continue;
+            } else if (match) {
+                correct++; correctMask[p] = 1; continue;
             } else {
                 wrong++; col = ERR_RED;
             }
@@ -4586,10 +4595,11 @@
         return { gx: gx + (p % w), gy: gy + Math.floor(p / w), at: at + 1, count: candidates.length };
     }
 
-    function applyAnalysisToCard(t, card) {
+    function applyAnalysisToCard(t, card, keepPerColor = null) {
         const box = card?.querySelector(".rtpl-colors");
         if (!box || box.style.display === "none") return;
-        const a = t._analysis;
+        // keepPerColor: the counts from just before a colour toggle, shown until the new analysis lands.
+        const a = t._analysis || (keepPerColor ? { perColor: keepPerColor } : null);
         const totalsEl = box.querySelector(".rtpl-totals");
         if (totalsEl) totalsEl.innerHTML = totalsHtmlFor(t);
         for (const row of box.querySelectorAll(".rtpl-cl-row")) {
@@ -4696,10 +4706,11 @@
                 t.disabled = t.disabled || [];
                 if (e.target.checked) t.disabled = t.disabled.filter((x) => x !== u.index);
                 else if (!t.disabled.includes(u.index)) t.disabled.push(u.index);
+                const keep = t._analysis?.perColor || null;
                 t._analysis = null;
                 await queueTemplateRender(t);
                 storeSet();
-                applyAnalysisToCard(t, card);
+                applyAnalysisToCard(t, card, keep);
                 // Only this template changed (audit P33): analyse it alone.
                 try { await analyzeTemplate(t); } catch (err) {  }
                 applyAnalysisToCard(t, card);
@@ -4711,10 +4722,11 @@
             t.disabled = disableAll ? usage.map((u) => u.index) : [];
 
             for (const cb of list.querySelectorAll(".rtpl-cl-row input")) cb.checked = !disableAll;
+            const keep = t._analysis?.perColor || null;
             t._analysis = null;
             await queueTemplateRender(t);
             storeSet();
-            applyAnalysisToCard(t, card);
+            applyAnalysisToCard(t, card, keep);
             autoAnalyzeTick();
         };
         box.querySelector(".rtpl-cl-all").addEventListener("click", () => setAll(false));
