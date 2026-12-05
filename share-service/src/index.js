@@ -80,6 +80,26 @@ async function sha256Hex(text) {
 
 class ServiceUnavailable extends Error {}
 
+const MIN_SHARE_KEY_CHARS = 32;
+
+/**
+ * The site's own server may create shares with a key instead of a human
+ * check (ADMIN_SHARE_KEY, a secret of at least 32 characters; unset = no
+ * such door). "none": no key sent. "bad": a key that does not match.
+ * Both sides are hashed first, so the comparison takes the same time
+ * whatever the key.
+ */
+async function shareKeyState(request, env) {
+    const sent = request.headers.get("X-Share-Key");
+    if (sent === null) return "none";
+    const expected = typeof env.ADMIN_SHARE_KEY === "string" ? env.ADMIN_SHARE_KEY : "";
+    if (expected.length < MIN_SHARE_KEY_CHARS) return "bad";
+    const [a, b] = await Promise.all([sha256Hex(sent), sha256Hex(expected)]);
+    let diff = 0;
+    for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+    return diff === 0 ? "good" : "bad";
+}
+
 /** Server-side Turnstile check. Network trouble or a slow answer is a 503, not a 500 (audit SS-7). */
 async function verifyTurnstile(request, secret, token) {
     if (typeof token !== "string" || token.length < 20 || token.length > 4096) return false;
@@ -186,18 +206,23 @@ function challengePage(siteKey, embedder) {
 }
 
 async function createShare(request, env, policy) {
-    if (!policy.allows(request.headers.get("Origin"))) return json(request, policy, { error: "Origin not allowed." }, 403);
-    if (await overLimit(env.SHARE_WRITE_LIMITER, request)) return json(request, policy, { error: "Too many share requests. Please wait a minute." }, 429, { "Retry-After": "60" });
+    // A keyed request comes from the site's server: no browser origin, no
+    // per-address limit and no human check. A wrong key is refused outright.
+    const key = await shareKeyState(request, env);
+    if (key === "bad") return json(request, policy, { error: "Share key is not valid." }, 403);
+    const keyed = key === "good";
+    if (!keyed && !policy.allows(request.headers.get("Origin"))) return json(request, policy, { error: "Origin not allowed." }, 403);
+    if (!keyed && await overLimit(env.SHARE_WRITE_LIMITER, request)) return json(request, policy, { error: "Too many share requests. Please wait a minute." }, 429, { "Retry-After": "60" });
     // Size first, before any byte of the body is read (audit SS-2).
     const lengthHeader = request.headers.get("Content-Length");
     if (lengthHeader === null) return json(request, policy, { error: "Content-Length is required." }, 411);
     const length = Number(lengthHeader);
     if (!Number.isSafeInteger(length) || length < 0) return json(request, policy, { error: "Content-Length is invalid." }, 400);
     if (length > MAX_BODY_BYTES) return json(request, policy, { error: "Share payload is too large." }, 413);
-    if (!env.TURNSTILE_SECRET) return json(request, policy, { error: "Sharing verification is not configured." }, 503);
+    if (!keyed && !env.TURNSTILE_SECRET) return json(request, policy, { error: "Sharing verification is not configured." }, 503);
     // A proof in the X-Share-Proof header is checked before the body is read;
     // clients that send it in the body still work.
-    const headerProof = request.headers.get("X-Share-Proof");
+    const headerProof = keyed ? null : request.headers.get("X-Share-Proof");
     if (headerProof !== null && !await verifyTurnstile(request, env.TURNSTILE_SECRET, headerProof)) return json(request, policy, { error: "Share verification failed." }, 403);
     const text = await request.text();
     if (text.length > MAX_BODY_BYTES) return json(request, policy, { error: "Share payload is too large." }, 413);
@@ -207,7 +232,7 @@ async function createShare(request, env, policy) {
     const identity = body?.identity;
     if (typeof payload !== "string" || payload.length > MAX_PAYLOAD_CHARS || !PAYLOAD_CODE.test(payload)) return json(request, policy, { error: "Share payload is invalid." }, 400);
     if (typeof identity !== "string" || !SHARE_IDENTITY.test(identity)) return json(request, policy, { error: "Share identity is invalid." }, 400);
-    if (headerProof === null && !await verifyTurnstile(request, env.TURNSTILE_SECRET, body?.proof)) return json(request, policy, { error: "Share verification failed." }, 403);
+    if (!keyed && headerProof === null && !await verifyTurnstile(request, env.TURNSTILE_SECRET, body?.proof)) return json(request, policy, { error: "Share verification failed." }, 403);
     const problem = await payloadProblem(payload);
     if (problem) return json(request, policy, { error: `Share payload is invalid (${problem}).` }, 400);
     const hash = await sha256Hex(payload);

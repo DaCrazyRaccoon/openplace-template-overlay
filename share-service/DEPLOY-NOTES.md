@@ -41,6 +41,22 @@ Check afterwards: `curl -s https://snowy-base-78d1.olivierdb.workers.dev/` answe
 `{"service":"openplace template sharing"}`, then share one locked template
 from the overlay and import the code.
 
+### Key for the site's server (optional)
+
+The game server can store event templates without a human check. It sends
+the header `X-Share-Key`; the Worker compares it with the secret
+`ADMIN_SHARE_KEY` (32 characters or more). A request with the right key
+skips the origin check, the write limit and Turnstile. A wrong key gets 403.
+Without the secret the header is refused and nothing else changes.
+
+```sh
+npx wrangler secret put ADMIN_SHARE_KEY
+```
+
+The game server gets the same value as `TEMPLATE_SHARE_KEY`. Treat it like a
+password: anyone who has it can fill the bucket. To revoke it, put a new
+value or run `npx wrangler secret delete ADMIN_SHARE_KEY`.
+
 Rollback: `npx wrangler rollback` (the previous deployment), or deploy
 commit `750678d`.
 

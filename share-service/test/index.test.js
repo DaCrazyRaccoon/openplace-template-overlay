@@ -88,6 +88,32 @@ describe("POST /v1/share", () => {
         assert.notEqual(other.code, "OLDOLDOLD1");
     });
 
+    it("takes the site server's key instead of a human check, an origin and the limit", async () => {
+        env.ADMIN_SHARE_KEY = "k".repeat(40);
+        env.SHARE_WRITE_LIMITER = { limit: async () => ({ success: false }) };
+        const keyed = (key, body = { payload: PAYLOAD, identity: IDENTITY }) => {
+            const text = JSON.stringify(body);
+            return worker.fetch(new Request(`${HOST}/v1/share`, { method: "POST", headers: { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(text)), "X-Share-Key": key }, body: text }), env);
+        };
+        const made = await keyed("k".repeat(40));
+        assert.equal(made.status, 201);
+        assert.match((await made.json()).code, /^[A-Za-z0-9]{10}$/);
+        assert.equal(verifyCalls, 0);
+        // The payload rules still hold for a keyed request.
+        assert.equal((await keyed("k".repeat(40), { payload: encode({ v: 9, d: IMAGE }), identity: IDENTITY })).status, 400);
+        // A wrong key is refused even from an allowed origin with a good proof.
+        const wrong = await share(PAYLOAD, IDENTITY, { headers: { "X-Share-Key": "x".repeat(40) } });
+        assert.equal(wrong.status, 403);
+        assert.deepEqual(await wrong.json(), { error: "Share key is not valid." });
+        // No key set, or one too short to be a secret: the door stays shut.
+        env.ADMIN_SHARE_KEY = "short";
+        assert.equal((await keyed("short")).status, 403);
+        delete env.ADMIN_SHARE_KEY;
+        assert.equal((await keyed("")).status, 403);
+        // Without a key header nothing changed: the limit applies.
+        assert.equal((await share()).status, 429);
+    });
+
     it("answers 411 and 413 before reading the body (SS-2)", async () => {
         assert.equal((await worker.fetch(post({ payload: PAYLOAD, proof: PROOF, identity: IDENTITY }, { length: null }), env)).status, 411);
         const tooBig = await worker.fetch(post({ payload: PAYLOAD, proof: PROOF, identity: IDENTITY }, { length: 60_000_000 }), env);
