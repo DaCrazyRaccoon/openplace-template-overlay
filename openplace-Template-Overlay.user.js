@@ -3,7 +3,7 @@
 // @namespace    https://github.com/DaCrazyRaccoon/
 // @description  Drag-and-drop image template overlays for openplace, with responsive large-image editing, palette dithering, and grid-aligned resizing.
 // @license      MPL-2.0
-// @version      1.12.0
+// @version      1.12.1
 // @updateURL    https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-tool/main/openplace-Template-Overlay.user.js
 // @downloadURL  https://raw.githubusercontent.com/DaCrazyRaccoon/openplace-template-tool/main/openplace-Template-Overlay.user.js
 // @homepageURL  https://github.com/DaCrazyRaccoon/openplace-template-tool
@@ -33,8 +33,9 @@
     const SCALE_ALGORITHMS = [["nearest","Nearest-neighbor (crisp)"],["low","Smooth — low quality"],["medium","Smooth — medium quality"],["high","Smooth — high quality"]];
 
     const LOG = (...a) => console.log("%c[Template]", "color:#3a86ff", ...a);
-    const SCRIPT_VERSION = "1.12.0";
+    const SCRIPT_VERSION = "1.12.1";
     const CHANGELOG = [
+        { version: "1.12.1", changes: [["Changed", "Share codes use a new address. Existing codes keep working."]] },
         { version: "1.12.0", changes: [["Added", "Aseprite files (.ase / .aseprite) import like any image: Add image, drag and drop, and the editor. The first frame is used, composited like Aseprite (visible layers, opacity, blend modes, tilemaps)."], ["Added", "A multi-layer Aseprite file asks whether to add each layer as its own aligned template or one flattened template."], ["Fixed", "A theme or satellite switch on the page no longer sends the map into an endless style rebuild (page frozen, \"getStyle() is undefined\" and \"Style is not done loading\" errors) while templates are on the map: the overlay lifts its layers off the map for the page's style swap and puts them back afterwards."]] },
         { version: "1.11.3", changes: [["Added", "Settings: the missing-pixel limit for the color list's 📍 button is adjustable (1–1000, default 100)."], ["Changed", "📍 cycles through the color's missing pixels from the top-left in reading order; Shift+click steps back, Ctrl+click (or Alt/Cmd+click on macOS) restarts at the first."]] },
         { version: "1.11.2", changes: [["Fixed", "Clicking a favourite pin selects its pixel for the overlay too: Copy coordinates, Use selected pixel and image drops use the pin instead of the previous map click (or none)."]] },
@@ -2041,7 +2042,7 @@
 
     const SHARE_CODE_PREFIX = "OPTT1";
     const MAX_SHARE_CODE_CHARS = 50_000_000;
-    const SHARE_SERVICE_ORIGIN = "https://snowy-base-78d1.olivierdb.workers.dev";
+    const SHARE_SERVICE_ORIGIN = "https://share.vibeplace.art";
     const SHORT_SHARE_CODE = /^[A-Za-z0-9]{10}$/;
     let shareDialog = null;
 
