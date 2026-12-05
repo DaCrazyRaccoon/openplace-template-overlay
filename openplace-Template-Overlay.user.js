@@ -2518,7 +2518,7 @@
     // The host page may point the overlay at another share service before it
     // loads the script (window.__openplaceShareServiceOrigin); https only,
     // plus http on localhost for a local worker.
-    const DEFAULT_SHARE_SERVICE_ORIGIN = "https://snowy-base-78d1.olivierdb.workers.dev";
+    const DEFAULT_SHARE_SERVICE_ORIGIN = "https://share.vibeplace.art";
     function serviceOrigin(value) {
         if (typeof value !== "string" || !value) return null;
         try {

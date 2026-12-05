@@ -37,7 +37,7 @@ npx wrangler deploy
 ```
 
 The secret `TURNSTILE_SECRET` stays as it is (secrets survive a deploy).
-Check afterwards: `curl -s https://snowy-base-78d1.olivierdb.workers.dev/` answers
+Check afterwards: `curl -s https://share.vibeplace.art/` answers
 `{"service":"openplace template sharing"}`, then share one locked template
 from the overlay and import the code.
 
