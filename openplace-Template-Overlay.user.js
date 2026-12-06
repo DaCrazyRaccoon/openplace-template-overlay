@@ -33,7 +33,7 @@
 
     const SCRIPT_VERSION = "1.15.0";
     const CHANGELOG = [
-        { version: "1.15.0", changes: [["Changed", "Built into vibeplace.art: Easy paint has its own button next to the paint tools. While it is on, a stroke selects only the pixels the template wants, in the template's colour. Pixels that are already right are skipped."]] },
+        { version: "1.15.0", changes: [["Changed", "Built into vibeplace.art: Easy paint has its own button next to the paint tools. While it is on, a stroke selects only the template pixels of your selected colour. Pixels that are already right are skipped."]] },
         { version: "1.14.2", changes: [["Fixed", "Unchecking a color keeps its left to place count."]] },
         { version: "1.14.1", changes: [["Changed", "The import dialog also takes a pasted template link, not only the 10-character code."]] },
         { version: "1.14.0", changes: [["Added", "In the openplace app, sharing a template copies a link: it opens the map at the template and shows the import preview. Click the code to copy the code alone."]] },
@@ -3577,7 +3577,7 @@
                     <label title="At close map zoom levels, draw each locked template pixel as a small centered dot."><input type="checkbox" class="rtpl-g-shrink"> Small pixels</label>
                     <label title="Reduces automatic comparison work to help slower devices. Enabled by default on mobile."><input type="checkbox" class="rtpl-g-performance"> Performance mode</label>
                     <label title="Show only the most recently selected openplace palette color on locked templates."><input type="checkbox" class="rtpl-g-selectedcolor"> Selected color mode</label>
-                    <label><input type="checkbox" class="rtpl-g-easy"> Easy paint <span class="rtpl-info" tabindex="0" title="${EMBEDDED ? "While on, a stroke selects only the pixels the template wants, in the template's colour. Pixels that are already right are skipped." : "Only paint pixels that match the template's colour here; everything else stays as-is. Already-correct pixels are skipped too. Refresh the page after painting to see the proper changes."}">?</span></label>
+                    <label><input type="checkbox" class="rtpl-g-easy"> Easy paint <span class="rtpl-info" tabindex="0" title="${EMBEDDED ? "While on, a stroke selects only the template pixels of your selected colour. Pixels that are already right are skipped." : "Only paint pixels that match the template's colour here; everything else stays as-is. Already-correct pixels are skipped too. Refresh the page after painting to see the proper changes."}">?</span></label>
                     <label title="For visible templates, show only missing pixels in yellow and incorrect pixels in red. Correct pixels are transparent."><input type="checkbox" class="rtpl-g-err"> Difference only</label>
                     <label><input type="checkbox" class="rtpl-g-hidedone"> Hide completed colors</label>
                     <div class="rtpl-g-cmrow">Outline:
@@ -3762,8 +3762,8 @@
         easyCb.addEventListener("change", (e) => setEasyPaint(e.target.checked));
         if (EMBEDDED) {
             // Host paint tools: with Easy paint on the host queues only the
-            // pixels a template wants (targetAt: { inBounds, target, correct }
-            // for a world pixel), each in the template's colour. The host has
+            // pixels where a template wants the selected colour (targetAt:
+            // { inBounds, target, correct } for a world pixel). The host has
             // its own Easy paint button: it sets the mode with the
             // "openplace:easy-paint-set" event and hears every change through
             // "openplace:easy-paint".
