@@ -88,6 +88,37 @@ describe("POST /v1/share", () => {
         assert.notEqual(other.code, "OLDOLDOLD1");
     });
 
+    it("gives the same code back for the same template under another name, preview or compression", async () => {
+        const first = await (await share()).json();
+        const renamed = encode({ v: 3, n: "Heart again", d: IMAGE, r: IMAGE + "AA", w: 1, h: 1, o: 0.7, a: false, x: [7, 5], p: [10, 20] });
+        assert.notEqual(renamed, PAYLOAD);
+        assert.deepEqual(await (await share(renamed)).json(), { code: first.code, reused: true });
+        const plain = "OPTT1J." + Buffer.from(JSON.stringify({ v: 3, n: "Heart", d: IMAGE, w: 1, h: 1, o: 0.7, a: false, x: [5, 7], p: [10, 20] })).toString("base64url");
+        assert.deepEqual(await (await share(plain)).json(), { code: first.code, reused: true });
+    });
+
+    it("gives the same code back when the client sends another identity for the same template", async () => {
+        const first = await (await share()).json();
+        assert.deepEqual(await (await share(PAYLOAD, "B".repeat(43))).json(), { code: first.code, reused: true });
+    });
+
+    it("reuses a code stored before the template hash existed, when it holds the same template", async () => {
+        env.SHARES.store.set("shares/OLDOLDOLD1", { value: PAYLOAD, customMetadata: { created: "2026-01-01", sha256: "0".repeat(64) } });
+        env.SHARES.store.set(`shares/index/${IDENTITY}`, { value: "OLDOLDOLD1", customMetadata: {} });
+        const renamed = encode({ v: 3, n: "Other name", d: IMAGE, w: 1, h: 1, o: 0.7, a: false, x: [5, 7], p: [10, 20] });
+        assert.deepEqual(await (await share(renamed)).json(), { code: "OLDOLDOLD1", reused: true });
+    });
+
+    it("makes a new code when the place, the size, the look or the image differs", async () => {
+        const first = await (await share()).json();
+        const base = { v: 3, n: "Heart", d: IMAGE, r: IMAGE, w: 1, h: 1, o: 0.7, a: false, x: [5, 7], p: [10, 20] };
+        for (const change of [{ p: [11, 20] }, { w: 2 }, { o: 0.5 }, { x: [5] }, { d: IMAGE.replace("AAAAB", "AAAAC") }]) {
+            const other = await (await share(encode({ ...base, ...change }))).json();
+            assert.equal(other.reused, false, JSON.stringify(change));
+            assert.notEqual(other.code, first.code);
+        }
+    });
+
     it("takes the site server's key instead of a human check, an origin and the limit", async () => {
         env.ADMIN_SHARE_KEY = "k".repeat(40);
         env.SHARE_WRITE_LIMITER = { limit: async () => ({ success: false }) };

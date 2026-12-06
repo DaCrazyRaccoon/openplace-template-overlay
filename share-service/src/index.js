@@ -60,6 +60,11 @@ function shareIndexKey(identity) {
     return `shares/index/${identity}`;
 }
 
+/** The service's own index: one code for each template, whatever identity the client sent. */
+function shareTemplateKey(template) {
+    return `shares/template/${template}`;
+}
+
 function randomCode() {
     let code = "";
     while (code.length < CODE_LENGTH) {
@@ -161,16 +166,35 @@ async function gunzipBounded(bytes, limit) {
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
 const absentOr = (v, check) => v === undefined || v === null || check(v);
 
-/** Why a share payload is not acceptable, or null when it is (audit SS-4). */
-async function payloadProblem(payload) {
+/** The JSON inside a share payload; throws when it cannot be read. */
+async function decodePayload(payload) {
     const match = PAYLOAD_CODE.exec(payload);
-    if (!match) return "not a share code";
+    if (!match) throw new Error("not a share code");
+    let bytes = base64UrlToBytes(match[2]);
+    if (match[1] === "G") bytes = await gunzipBounded(bytes, MAX_JSON_BYTES);
+    else if (bytes.length > MAX_JSON_BYTES) throw new Error("too large");
+    return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+/**
+ * What makes two shares the same template: the image, its size, its look and
+ * its place. The name, the preview and the way the text was compressed are
+ * left out, so the same template gets its code back from any browser.
+ */
+async function templateHash(data) {
+    // The defaults are the ones the template tool applies when it reads a share.
+    const x = Array.isArray(data.x) ? [...new Set(data.x)].sort((a, b) => a - b) : [];
+    const o = typeof data.o === "number" ? Math.min(1, Math.max(0, data.o)) : 0.7;
+    const same = { d: data.d, w: data.w ?? null, h: data.h ?? null, o, a: data.a !== false, x, p: data.p ?? null };
+    return sha256Hex(JSON.stringify(same));
+}
+
+/** Why a share payload is not acceptable (audit SS-4), or its decoded data when it is. */
+async function payloadProblem(payload) {
+    if (!PAYLOAD_CODE.test(payload)) return "not a share code";
     let data;
     try {
-        let bytes = base64UrlToBytes(match[2]);
-        if (match[1] === "G") bytes = await gunzipBounded(bytes, MAX_JSON_BYTES);
-        else if (bytes.length > MAX_JSON_BYTES) return "too large";
-        data = JSON.parse(new TextDecoder().decode(bytes));
+        data = await decodePayload(payload);
     } catch (_) {
         return "not readable";
     }
@@ -184,7 +208,7 @@ async function payloadProblem(payload) {
     if (!absentOr(data.a, (a) => typeof a === "boolean")) return "bad ratio flag";
     if (!absentOr(data.x, (x) => Array.isArray(x) && x.length <= 256 && x.every((i) => Number.isInteger(i) && i >= 0 && i <= 255))) return "bad colours";
     if (!absentOr(data.p, (p) => Array.isArray(p) && p.length === 2 && p.every(finite))) return "bad position";
-    return null;
+    return data;
 }
 
 /**
@@ -192,12 +216,22 @@ async function payloadProblem(payload) {
  * computed by the client, so an index hit alone proves nothing). Objects
  * written before this check carry no hash: their size and text are compared.
  */
-async function storedPayloadMatches(env, code, head, payload, hash) {
-    const stored = head.customMetadata?.sha256;
-    if (stored) return stored === hash;
-    if (head.size !== payload.length) return false; // share codes are ASCII: one byte per character
+async function storedPayloadMatches(env, code, head, payload, hash, template) {
+    if (head.customMetadata?.sha256 === hash) return true;
+    // Not the same text. It is still the same template when the stored object
+    // holds the same image, size, look and place (a new name, another browser's
+    // preview or compression). The template hash is the service's own.
+    const storedTemplate = head.customMetadata?.template;
+    if (storedTemplate) return storedTemplate === template;
     const object = await env.SHARES.get(shareKey(code));
-    return !!object && (await object.text()) === payload;
+    if (!object) return false;
+    const text = await object.text();
+    if (text === payload) return true;
+    try {
+        return await templateHash(await decodePayload(text)) === template;
+    } catch (_) {
+        return false;
+    }
 }
 
 function challengePage(siteKey, embedder) {
@@ -233,21 +267,31 @@ async function createShare(request, env, policy) {
     if (typeof payload !== "string" || payload.length > MAX_PAYLOAD_CHARS || !PAYLOAD_CODE.test(payload)) return json(request, policy, { error: "Share payload is invalid." }, 400);
     if (typeof identity !== "string" || !SHARE_IDENTITY.test(identity)) return json(request, policy, { error: "Share identity is invalid." }, 400);
     if (!keyed && headerProof === null && !await verifyTurnstile(request, env.TURNSTILE_SECRET, body?.proof)) return json(request, policy, { error: "Share verification failed." }, 403);
-    const problem = await payloadProblem(payload);
-    if (problem) return json(request, policy, { error: `Share payload is invalid (${problem}).` }, 400);
+    const data = await payloadProblem(payload);
+    if (typeof data === "string") return json(request, policy, { error: `Share payload is invalid (${data}).` }, 400);
     const hash = await sha256Hex(payload);
-    const indexed = await env.SHARES.get(shareIndexKey(identity));
-    if (indexed) {
+    const template = await templateHash(data);
+    const indexMeta = { httpMetadata: { contentType: "text/plain; charset=UTF-8", cacheControl: "no-store" } };
+    // The client's identity first (codes made before the template index), then the service's own index.
+    for (const key of [shareIndexKey(identity), shareTemplateKey(template)]) {
+        const indexed = await env.SHARES.get(key);
+        if (!indexed) continue;
         const code = (await indexed.text()).trim();
         const head = SHORT_CODE.test(code) ? await env.SHARES.head(shareKey(code)) : null;
-        if (head && await storedPayloadMatches(env, code, head, payload, hash)) return json(request, policy, { code, reused: true });
+        if (head && await storedPayloadMatches(env, code, head, payload, hash, template)) {
+            if (key !== shareTemplateKey(template) && !await env.SHARES.head(shareTemplateKey(template))) {
+                await env.SHARES.put(shareTemplateKey(template), code, { ...indexMeta, customMetadata: { created: new Date().toISOString() } });
+            }
+            return json(request, policy, { code, reused: true });
+        }
     }
     for (let attempt = 0; attempt < 8; attempt++) {
         const code = randomCode();
         if (await env.SHARES.head(shareKey(code))) continue;
         const created = new Date().toISOString();
-        await env.SHARES.put(shareKey(code), payload, { httpMetadata: { contentType: "text/plain; charset=UTF-8", cacheControl: "no-store" }, customMetadata: { created, sha256: hash } });
-        await env.SHARES.put(shareIndexKey(identity), code, { httpMetadata: { contentType: "text/plain; charset=UTF-8", cacheControl: "no-store" }, customMetadata: { created } });
+        await env.SHARES.put(shareKey(code), payload, { httpMetadata: { contentType: "text/plain; charset=UTF-8", cacheControl: "no-store" }, customMetadata: { created, sha256: hash, template } });
+        await env.SHARES.put(shareIndexKey(identity), code, { ...indexMeta, customMetadata: { created } });
+        await env.SHARES.put(shareTemplateKey(template), code, { ...indexMeta, customMetadata: { created } });
         return json(request, policy, { code, reused: false }, 201);
     }
     return json(request, policy, { error: "Could not allocate a share code. Please try again." }, 503);
